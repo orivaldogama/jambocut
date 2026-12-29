@@ -1,0 +1,83 @@
+name: Upstream sync
+
+on:
+  schedule:
+    - cron: "17 12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/jub0t/concat.git || true
+          git fetch upstream main --tags
+
+      - name: Check for upstream changes
+        id: check
+        run: |
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "main já contém upstream/main"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git log --oneline HEAD..upstream/main | head -50
+          fi
+
+      - name: Try merge on sync branch
+        if: steps.check.outputs.changed == 'true'
+        id: merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          branch="sync/upstream-$(date -u +%Y%m%d-%H%M)"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+          git config user.name "jambocut-sync[bot]"
+          git config user.email "jambocut-sync[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git merge --no-edit upstream/main
+          status=$?
+          if [ $status -ne 0 ]; then
+            git merge --abort || true
+            echo "conflict=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "conflict=false" >> "$GITHUB_OUTPUT"
+          git push origin "$branch"
+
+      - name: Open sync PR
+        if: steps.check.outputs.changed == 'true' && steps.merge.outputs.conflict == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh pr create \
+            --base main \
+            --head "${{ steps.merge.outputs.branch }}" \
+            --title "Sync upstream Concat" \
+            --body "Merge automático de upstream/main para revisão. Não mergear sem CI verde e smoke test Android/MCP."
+
+      - name: Open conflict issue
+        if: steps.check.outputs.changed == 'true' && steps.merge.outputs.conflict == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create \
+            --title "Conflito ao sincronizar upstream Concat" \
+            --body "O merge automático de upstream/main conflitou em $(date -u +%Y-%m-%d). Resolver manualmente numa branch sync/upstream-*, manter o diff fino e rodar CI + smoke Android/MCP antes de mergear."
