@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">JamboCut — logo B, jambo cortado</title>
+  <desc id="desc">Fruta jambo roxa cortada ao meio, com fatia clara, folha verde e símbolo de play.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b0b33"/>
+      <stop offset="0.55" stop-color="#140722"/>
+      <stop offset="1" stop-color="#0d0a12"/>
+    </linearGradient>
+    <linearGradient id="skin" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#c084fc"/>
+      <stop offset="0.34" stop-color="#8b5cf6"/>
+      <stop offset="0.68" stop-color="#7c3aed"/>
+      <stop offset="0.88" stop-color="#a21caf"/>
+      <stop offset="1" stop-color="#be123c"/>
+    </linearGradient>
+    <linearGradient id="slice" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fffbeb"/>
+      <stop offset="0.58" stop-color="#fff7ed"/>
+      <stop offset="1" stop-color="#fde68a"/>
+    </linearGradient>
+    <linearGradient id="leaf" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#84cc16"/>
+      <stop offset="1" stop-color="#3f6212"/>
+    </linearGradient>
+    <filter id="softShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="18" stdDeviation="18" flood-color="#7c3aed" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+
+  <rect x="24" y="24" width="464" height="464" rx="116" fill="url(#bg)"/>
+  <rect x="24" y="24" width="464" height="464" rx="116" fill="none" stroke="#4c1d95" stroke-width="4" opacity="0.65"/>
+
+  <g filter="url(#softShadow)">
+    <!-- Folha longa do jambo -->
+    <path d="M248 112 C286 58 352 38 420 52 C406 112 356 150 292 154 C272 145 256 130 248 112Z" fill="url(#leaf)"/>
+    <path d="M262 126 C318 96 366 76 408 62" fill="none" stroke="#ecfccb" stroke-width="7" stroke-linecap="round" opacity="0.55"/>
+    <path d="M244 122 C244 96 252 74 270 54" fill="none" stroke="#65a30d" stroke-width="18" stroke-linecap="round"/>
+
+    <!-- Metade externa da fruta -->
+    <path d="M238 112 C190 112 158 142 146 196 C132 258 118 326 140 384 C154 422 194 444 238 444 L238 112Z" fill="url(#skin)"/>
+    <path d="M184 164 C166 224 158 300 170 366" fill="none" stroke="#fae8ff" stroke-width="22" stroke-linecap="round" opacity="0.42"/>
+    <path d="M214 142 C198 210 194 300 204 386" fill="none" stroke="#f5d0fe" stroke-width="8" stroke-linecap="round" opacity="0.35"/>
+
+    <!-- Fatia cortada -->
+    <path d="M252 132 C306 144 348 184 366 244 C388 318 384 384 350 420 C324 446 286 452 252 444 Z" fill="url(#slice)"/>
+    <path d="M252 132 C306 144 348 184 366 244 C388 318 384 384 350 420 C324 446 286 452 252 444" fill="none" stroke="#f59e0b" stroke-width="5" opacity="0.35"/>
+    <path d="M282 238 L350 282 L282 326 Z" fill="#7c3aed"/>
+    <path d="M282 238 L350 282 L282 326 Z" fill="none" stroke="#4c1d95" stroke-width="5" stroke-linejoin="round" opacity="0.35"/>
+
+    <!-- Linha do corte -->
+    <path d="M238 444 L238 112" stroke="#fae8ff" stroke-width="8" stroke-linecap="round" opacity="0.82"/>
+  </g>
+</svg>
