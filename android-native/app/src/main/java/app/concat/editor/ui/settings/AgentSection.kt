@@ -7,12 +7,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -27,6 +29,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -34,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.concat.editor.agent.McpService
+import app.concat.editor.agent.PairingQr
 import app.concat.editor.agent.SocialPresets
 import app.concat.editor.concat
 import app.concat.editor.export.ExportState
@@ -110,6 +115,34 @@ fun AgentSection() {
                 color = Palette.muted,
                 fontSize = 12.sp,
             )
+            val qr = remember(endpoint) {
+                endpoint?.let { PairingQr.bitmap(PairingQr.payload(it)) }
+            }
+            if (qr != null) {
+                Text("Parear pelo QR", color = Palette.text, fontSize = 14.sp)
+                Image(
+                    bitmap = qr.asImageBitmap(),
+                    contentDescription = "QR code de pareamento do JamboCut",
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .size(192.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.White)
+                        .padding(8.dp),
+                )
+                Text(
+                    "Aponte a câmera do cliente/agente para o QR: ele só aprende " +
+                        "onde pedir o pareamento neste aparelho.",
+                    color = Palette.muted,
+                    fontSize = 12.sp,
+                )
+                Text(
+                    "O QR não dá acesso e não contém token. O pareamento só " +
+                        "vale depois que você aprovar aqui no aparelho.",
+                    color = Palette.muted,
+                    fontSize = 12.sp,
+                )
+            }
         }
         pendingPair?.let { pending ->
             Text(
