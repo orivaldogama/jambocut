@@ -111,7 +111,7 @@ import kotlinx.coroutines.delay
 private enum class Menu { Root, Audio, Text }
 
 /** A tool's options, open above the toolbar. */
-private enum class Panel { Speed, Volume, Opacity, Fade, Crop, Mask, Animation, TextNew, TextEdit, Effects, Filters, Transitions, Aspect, Background, Captions, Speech, Voiceover, Stickers, Cover }
+private enum class Panel { Speed, Volume, Opacity, Fade, Crop, Mask, Animation, TextNew, TextEdit, Effects, Filters, Transitions, Aspect, Background, Captions, Speech, Voiceover, Stickers, Cover, Social }
 
 /** The panels that belong to the selected clip, closed when it is let go. */
 private val CLIP_PANELS = setOf(Panel.Speed, Panel.Volume, Panel.Opacity, Panel.Fade, Panel.Crop, Panel.Mask, Panel.Animation, Panel.TextEdit, Panel.Effects, Panel.Filters)
@@ -167,6 +167,10 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     var catalogueShelf by remember { mutableStateOf<Shelf?>(null) }
     var catalogueAdjust by remember { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
+    // Social safe-area guides over the preview: off until a preset is picked
+    // in the Redes panel, and only a guide — the export is untouched.
+    var socialPreset by remember { mutableStateOf(SocialPresets.all.first()) }
+    var socialGuides by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
     var inlineEdit by remember { mutableStateOf<String?>(null) }
@@ -274,6 +278,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                     val (w, h) = if (roomW / roomH > aspect) Pair(roomH * aspect, roomH) else Pair(roomW, roomW / aspect)
                     Box(Modifier.size(w, h).background(Color.Black)) {
                         PreviewSurface(model, Modifier.fillMaxSize())
+                        if (socialGuides) SafeAreaGuides(socialPreset, Modifier.fillMaxSize())
                         if (ui.previewSlower) SlowerPreviewNote(Modifier.align(Alignment.BottomCenter))
                         PreviewOverlay(
                             view = view,
@@ -411,6 +416,18 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                     onFrame = model::setCoverFrame,
                                     onPicture = { pickCover.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                                     onReset = model::resetCover,
+                                    onClose = close,
+                                )
+                                Panel.Social -> SocialPanel(
+                                    preset = socialPreset,
+                                    onPreset = { socialPreset = it; socialGuides = true },
+                                    guides = socialGuides,
+                                    onGuides = { socialGuides = it },
+                                    cover = ui.cover,
+                                    coverLabel = coverLabel(view?.cover),
+                                    onCoverFrame = model::setCoverFrame,
+                                    onCoverPicture = { pickCover.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                    onCoverReset = if (view?.cover != null) model::resetCover else null,
                                     onClose = close,
                                 )
                                 Panel.Stickers -> StickersPanel(ui.stickers, { card -> model.addSticker(card, stickerName(application, card)) }, close)
@@ -740,6 +757,7 @@ private fun toolsFor(selected: Clip?, menu: Menu, mainTrackId: String?, panel: P
                 Tool(ConcatIcons.Transition, stringResource(R.string.mediaPane_transitions), active = panel == Panel.Transitions, onClick = open(Panel.Transitions)),
                 Tool(ConcatIcons.Fit, stringResource(R.string.phoneEditor_aspect), active = panel == Panel.Aspect, onClick = open(Panel.Aspect)),
                 Tool(ConcatIcons.Slot, stringResource(R.string.clipInspector_background), active = panel == Panel.Background, onClick = open(Panel.Background)),
+                Tool(ConcatIcons.Frame, "Redes", active = panel == Panel.Social, onClick = open(Panel.Social)),
                 Tool(ConcatIcons.Sliders, stringResource(R.string.common_adjust)) {
                     a.selectMain()
                     a.catalogue(Shelf.Effects, true)
@@ -888,4 +906,11 @@ private fun PreviewSurface(model: EditorViewModel, modifier: Modifier) {
             surface.onDestroyed { model.surfaceDestroyed() }
         }
     }
+}
+
+/** The chosen cover in words: a frame's time, a picture, or the edit's own first frame. */
+private fun coverLabel(cover: org.json.JSONObject?): String = when (cover?.optString("kind")) {
+    "frame" -> "Capa: frame em ${"%.1f".format(cover.optDouble("time", 0.0))}s"
+    "picture" -> "Capa: foto escolhida"
+    else -> "Capa: frame do começo do vídeo"
 }
