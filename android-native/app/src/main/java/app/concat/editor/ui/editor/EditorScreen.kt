@@ -89,6 +89,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import app.concat.editor.agent.SocialPresets
 import app.concat.editor.api.Clip
 import app.concat.editor.api.ClipKind
 import app.concat.editor.api.ProjectView
@@ -910,7 +911,7 @@ private fun PreviewSurface(model: EditorViewModel, modifier: Modifier) {
 
 /** The chosen cover in words: a frame's time, a picture, or the edit's own first frame. */
 private fun coverLabel(cover: org.json.JSONObject?): String = when (cover?.optString("kind")) {
-    "frame" -> "Capa: frame em ${"%.1f".format(cover.optDouble("time", 0.0))}s"
+    "frame" -> "Capa: frame em ${"%.1f".format((cover?.optDouble("time", 0.0) ?: 0.0))}s"
     "picture" -> "Capa: foto escolhida"
     else -> "Capa: frame do começo do vídeo"
 }
