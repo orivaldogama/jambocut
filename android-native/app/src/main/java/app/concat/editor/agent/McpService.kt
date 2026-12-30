@@ -15,6 +15,10 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import app.concat.editor.MainActivity
 import app.concat.editor.concat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * Keeps the MCP server reachable while the app is in the background, with
@@ -22,13 +26,19 @@ import app.concat.editor.concat
  * Settings (opt-in); the server itself lives in [McpServer].
  */
 class McpService : Service() {
+    private var watching: Job? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            concat.mcp.stop()
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                concat.mcp.stop()
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_PAIR_ALLOW -> concat.mcp.decidePair(true)
+            ACTION_PAIR_DENY -> concat.mcp.decidePair(false)
         }
         channel()
         val notification = notification()
@@ -38,10 +48,12 @@ class McpService : Service() {
             startForeground(NOTIFICATION_ID, notification)
         }
         concat.mcp.start()
+        watchPairing()
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        watching?.cancel()
         concat.mcp.stop()
         super.onDestroy()
     }
@@ -69,6 +81,62 @@ class McpService : Service() {
             .build()
     }
 
+    /** A pairing request becomes a heads-up notification: Permitir/Negar. */
+    private fun watchPairing() {
+        if (watching != null) return
+        watching = CoroutineScope(Dispatchers.Main).launch {
+            concat.mcp.pendingPair.collect { pending ->
+                val manager = getSystemService(NotificationManager::class.java)
+                if (pending == null) {
+                    manager.cancel(PAIR_NOTIFICATION_ID)
+                } else {
+                    pairChannel()
+                    fun action(code: Int, name: String): PendingIntent =
+                        PendingIntent.getService(
+                            this@McpService,
+                            code,
+                            Intent(this@McpService, McpService::class.java).setAction(name),
+                            PendingIntent.FLAG_IMMUTABLE,
+                        )
+                    val open = PendingIntent.getActivity(
+                        this@McpService,
+                        2,
+                        Intent(this@McpService, MainActivity::class.java),
+                        PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    manager.notify(
+                        PAIR_NOTIFICATION_ID,
+                        NotificationCompat.Builder(this@McpService, PAIR_CHANNEL)
+                            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+                            .setContentTitle("Permitir que ${pending.client} controle o JamboCut?")
+                            .setContentText(
+                                "Só permita se foi você que pediu. Expira em 2 minutos.",
+                            )
+                            .setContentIntent(open)
+                            .setPriority(NotificationCompat.PRIORITY_HIGH)
+                            .setAutoCancel(true)
+                            .addAction(0, "Permitir", action(3, ACTION_PAIR_ALLOW))
+                            .addAction(0, "Negar", action(4, ACTION_PAIR_DENY))
+                            .build(),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun pairChannel() {
+        val manager = getSystemService(NotificationManager::class.java)
+        if (manager.getNotificationChannel(PAIR_CHANNEL) == null) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    PAIR_CHANNEL,
+                    "Pedidos de pareamento",
+                    NotificationManager.IMPORTANCE_HIGH,
+                ),
+            )
+        }
+    }
+
     private fun channel() {
         val manager = getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(CHANNEL) == null) {
@@ -80,7 +148,11 @@ class McpService : Service() {
 
     companion object {
         const val ACTION_STOP = "app.jambocut.agent.STOP_MCP"
+        const val ACTION_PAIR_ALLOW = "app.jambocut.agent.PAIR_ALLOW"
+        const val ACTION_PAIR_DENY = "app.jambocut.agent.PAIR_DENY"
         private const val CHANNEL = "jambocut-mcp"
+        private const val PAIR_CHANNEL = "jambocut-pair"
         private const val NOTIFICATION_ID = 8765
+        private const val PAIR_NOTIFICATION_ID = 8766
     }
 }
