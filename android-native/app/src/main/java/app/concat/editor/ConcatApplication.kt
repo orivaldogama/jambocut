@@ -5,6 +5,7 @@ package app.concat.editor
 
 import android.app.Application
 import android.content.Context
+import app.concat.editor.agent.McpServer
 import app.concat.editor.api.ConcatApi
 import app.concat.editor.engine.EngineBridge
 import app.concat.editor.engine.EngineFactory
