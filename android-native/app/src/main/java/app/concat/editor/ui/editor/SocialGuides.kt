@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Orivaldo de Holanda Gama
+
+package app.concat.editor.ui.editor
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.unit.dp
+import app.concat.editor.agent.SocialPreset
+import app.concat.editor.agent.SocialPresets
+import app.concat.editor.ui.components.AccentButton
+import app.concat.editor.ui.components.ChoiceChip
+import app.concat.editor.ui.components.GhostButton
+import app.concat.editor.ui.components.PanelLabel
+import app.concat.editor.ui.components.ToolPanel
+import app.concat.editor.ui.icons.ConcatIcons
+import app.concat.editor.ui.theme.ConcatColors
+import app.concat.editor.ui.theme.ConcatType
+import app.concat.editor.ui.theme.Radii
+import app.concat.editor.ui.theme.Spacing
+
+/**
+ * Safe-area guides for a social preset, drawn over the preview: the bands
+ * the network's own interface covers are dimmed and the safe rectangle is
+ * outlined dashed. A guide only — it never crops, moves or exports
+ * anything, and it sits under the preview's touch overlay.
+ */
+@Composable
+fun SafeAreaGuides(preset: SocialPreset, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val top = size.height * preset.insets.top
+        val bottom = size.height * preset.insets.bottom
+        val right = size.width * preset.insets.right
+        val dim = Color.Black.copy(alpha = 0.45f)
+        if (top > 0f) drawRect(dim, Offset.Zero, Size(size.width, top))
+        if (bottom > 0f) drawRect(dim, Offset(0f, size.height - bottom), Size(size.width, bottom))
+        if (right > 0f) drawRect(dim, Offset(size.width - right, top), Size(right, size.height - top - bottom))
+        drawRect(
+            color = ConcatColors.warn,
+            topLeft = Offset(1f, top + 1f),
+            size = Size(size.width - right - 2f, size.height - top - bottom - 2f),
+            style = Stroke(width = 2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))),
+        )
+    }
+}
+
+/**
+ * The Redes panel: pick a social preset to see its safe-area guides on the
+ * preview, and choose the cover (frame inicial) with the project's own
+ * `setCover` — the frame under the playhead or a picture from the phone.
+ * Nothing here publishes; sharing stays in Configurações, after export.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SocialPanel(
+    preset: SocialPreset,
+    onPreset: (SocialPreset) -> Unit,
+    guides: Boolean,
+    onGuides: (Boolean) -> Unit,
+    cover: Bitmap?,
+    coverLabel: String,
+    onCoverFrame: () -> Unit,
+    onCoverPicture: () -> Unit,
+    onCoverReset: (() -> Unit)?,
+    onClose: () -> Unit,
+) {
+    ToolPanel("Redes sociais", onClose = onClose, onConfirm = onClose) {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.md)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+            ) {
+                SocialPresets.all.forEach { option ->
+                    ChoiceChip(option.label, selected = option.id == preset.id, onClick = { onPreset(option) })
+                }
+            }
+            PanelLabel("${preset.width}×${preset.height} · ${preset.fps} fps · ${preset.safeArea}")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Guias de área segura", style = ConcatType.label, color = ConcatColors.fg)
+                    Text(
+                        "Mostra no preview onde a interface da rede cobre o vídeo. Não muda a exportação.",
+                        style = ConcatType.caption,
+                        color = ConcatColors.fgMuted,
+                    )
+                }
+                Switch(checked = guides, onCheckedChange = onGuides)
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier.size(72.dp).clip(RoundedCornerShape(Radii.sm)).background(ConcatColors.raised),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val image = remember(cover) { cover?.asImageBitmap() }
+                    if (image != null) {
+                        Image(image, contentDescription = "Capa atual", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                    }
+                }
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                    PanelLabel(coverLabel)
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                        AccentButton("Usar frame atual", onCoverFrame, icon = ConcatIcons.Frame)
+                        GhostButton("Foto", onCoverPicture, icon = ConcatIcons.Image)
+                    }
+                    if (onCoverReset != null) {
+                        GhostButton("Voltar ao começo", onCoverReset, icon = ConcatIcons.Reset)
+                    }
+                }
+            }
+            PanelLabel("A capa é a imagem do projeto e o frame inicial sugerido. Nada publica sozinho.")
+        }
+    }
+}
