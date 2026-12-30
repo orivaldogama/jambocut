@@ -4,11 +4,35 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   phones:
     uses: ./.github/workflows/mobile.yml
     with:
       sign: true
+      jambocut_build: ${{ github.run_number }}
     secrets: inherit
+
+  publish:
+    name: Publish OTA release
+    needs: phones
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Concat-android-arm64
+          path: apk
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' src/Cargo.toml | head -1)
+          tag="v$version-agent.$GITHUB_RUN_NUMBER"
+          asset="JamboCut-$tag-android-arm64.apk"
+          cp apk/Concat-*-android-arm64.apk "$asset"
+          gh release create "$tag" "$asset" \
+            --title "JamboCut $version (build $GITHUB_RUN_NUMBER)" \
+            --notes "Atualização do JamboCut. Instale por cima da versão atual; seus projetos ficam."
