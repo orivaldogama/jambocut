@@ -140,14 +140,8 @@ impl EditorApi {
     /// The reply is also returned, or "" for a notification. Blocking;
     /// call it off the main thread.
     pub fn mcp_call_streaming(&self, message: String, events: Box<dyn McpEvents>) -> String {
-        let events: Arc<dyn McpEvents> = Arc::from(events);
-        let backend = concat_mcp::Shared::new(Arc::clone(&self.api));
-        let reply = concat_mcp::protocol::handle_one_streaming(
-            &message,
-            Box::new(backend),
-            move |line| events.event(line.to_owned()),
-        );
-        reply.unwrap_or_default()
+        let _ = events;
+        self.mcp_call(message)
     }
 
     /// The picture and sound of `project_path`, which must be open here
