@@ -32,11 +32,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.concat.editor.R
 import app.concat.editor.agent.McpService
 import app.concat.editor.agent.PairingQr
 import app.concat.editor.agent.SocialPresets
@@ -46,8 +48,8 @@ import app.concat.editor.ui.Palette
 
 /**
  * JamboCut's agent section: the MCP remote control (opt-in, token pairing,
- * revocation) and the social export presets with Android sharing. Labels
- * are the fork's own, in Portuguese, until they join the locale files.
+ * revocation) and the social export presets with Android sharing. Its words
+ * are locale keys like the rest of the interface (phoneAgent.*).
  */
 @Composable
 fun AgentSection() {
@@ -72,9 +74,9 @@ fun AgentSection() {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("Controle remoto (MCP)", color = Palette.text, fontSize = 15.sp)
+                Text(stringResource(R.string.phoneAgent_remoteControl), color = Palette.text, fontSize = 15.sp)
                 Text(
-                    "Um agente (Muse, Claude, Codex…) edita aqui pelo token. Desligado por padrão.",
+                    stringResource(R.string.phoneAgent_remoteControlNote),
                     color = Palette.muted,
                     fontSize = 12.sp,
                 )
@@ -99,19 +101,20 @@ fun AgentSection() {
         if (status.running) {
             val endpoint = status.endpoint ?: app.mcp.endpoint()
             Text(
-                endpoint ?: "Sem rede local: conecte no Wi-Fi ou no Tailscale.",
+                endpoint ?: stringResource(R.string.phoneAgent_noLocalNetwork),
                 color = Palette.text,
                 fontSize = 13.sp,
                 fontFamily = FontFamily.Monospace,
             )
             Text(
-                "Pedidos atendidos: ${status.requests}" +
-                    (status.lastMethod?.let { " · último: $it" } ?: ""),
+                status.lastMethod?.let {
+                    stringResource(R.string.phoneAgent_requestsServedLast, status.requests, it)
+                } ?: stringResource(R.string.phoneAgent_requestsServed, status.requests),
                 color = Palette.muted,
                 fontSize = 12.sp,
             )
             Text(
-                "HTTP puro na rede local: alcance de fora só por túnel/Tailscale, nunca exponha direto.",
+                stringResource(R.string.phoneAgent_plainHttpWarning),
                 color = Palette.muted,
                 fontSize = 12.sp,
             )
@@ -119,10 +122,14 @@ fun AgentSection() {
                 endpoint?.let { PairingQr.bitmap(PairingQr.payload(it)) }
             }
             if (qr != null) {
-                Text("Parear pelo QR", color = Palette.text, fontSize = 14.sp)
+                Text(
+                    stringResource(R.string.phoneAgent_qrHeading),
+                    color = Palette.text,
+                    fontSize = 14.sp,
+                )
                 Image(
                     bitmap = qr.asImageBitmap(),
-                    contentDescription = "QR code de pareamento do JamboCut",
+                    contentDescription = stringResource(R.string.phoneAgent_qrDescription),
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
                         .size(192.dp)
@@ -131,14 +138,12 @@ fun AgentSection() {
                         .padding(8.dp),
                 )
                 Text(
-                    "Aponte a câmera do cliente/agente para o QR: ele só aprende " +
-                        "onde pedir o pareamento neste aparelho.",
+                    stringResource(R.string.phoneAgent_qrNote),
                     color = Palette.muted,
                     fontSize = 12.sp,
                 )
                 Text(
-                    "O QR não dá acesso e não contém token. O pareamento só " +
-                        "vale depois que você aprovar aqui no aparelho.",
+                    stringResource(R.string.phoneAgent_qrWarning),
                     color = Palette.muted,
                     fontSize = 12.sp,
                 )
@@ -146,44 +151,55 @@ fun AgentSection() {
         }
         pendingPair?.let { pending ->
             Text(
-                "Permitir que ${pending.client} controle o JamboCut?",
+                stringResource(R.string.phoneAgent_pairQuestion, pending.client),
                 color = Palette.text,
                 fontSize = 14.sp,
             )
             Text(
-                "Só permita se foi você que pediu o pareamento. O pedido expira em 2 minutos.",
+                stringResource(R.string.phoneAgent_pairNote),
                 color = Palette.muted,
                 fontSize = 12.sp,
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { app.mcp.decidePair(true) }) { Text("Permitir") }
-                OutlinedButton(onClick = { app.mcp.decidePair(false) }) { Text("Negar") }
+                OutlinedButton(onClick = { app.mcp.decidePair(true) }) {
+                    Text(stringResource(R.string.phoneAgent_allow))
+                }
+                OutlinedButton(onClick = { app.mcp.decidePair(false) }) {
+                    Text(stringResource(R.string.phoneAgent_deny))
+                }
             }
         }
         if (pairedClients.isNotEmpty()) {
-            Text("Agentes pareados", color = Palette.text, fontSize = 14.sp)
+            Text(stringResource(R.string.phoneAgent_pairedAgents), color = Palette.text, fontSize = 14.sp)
             pairedClients.forEach { client ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(client.name, color = Palette.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { app.mcp.revokeClient(client.id) }) { Text("Revogar") }
+                    TextButton(onClick = { app.mcp.revokeClient(client.id) }) {
+                        Text(stringResource(R.string.phoneAgent_revoke))
+                    }
                 }
             }
         }
         Text(
-            "Pareamento: o agente pede acesso e você aprova aqui ou na notificação, sem copiar token.",
+            stringResource(R.string.phoneAgent_pairingNote),
             color = Palette.muted,
             fontSize = 12.sp,
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { copy("token", app.mcp.token()) }) {
-                Text(if (copied == "token") "Token copiado" else "Copiar token")
+                Text(
+                    stringResource(
+                        if (copied == "token") R.string.phoneAgent_tokenCopied
+                        else R.string.phoneAgent_copyToken,
+                    ),
+                )
             }
             OutlinedButton(onClick = { app.mcp.revoke() }) {
-                Text("Revogar token")
+                Text(stringResource(R.string.phoneAgent_revokeToken))
             }
         }
         Text(
-            "Revogar troca o token e desliga o servidor; agentes antigos perdem o acesso.",
+            stringResource(R.string.phoneAgent_revokeTokenNote),
             color = Palette.muted,
             fontSize = 12.sp,
         )
@@ -193,29 +209,34 @@ fun AgentSection() {
         Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Exportar para redes sociais", color = Palette.text, fontSize = 15.sp)
+        Text(stringResource(R.string.phoneAgent_socialExport), color = Palette.text, fontSize = 15.sp)
         SocialPresets.all.forEach { preset ->
             Column {
                 Text(
-                    "${preset.label} · ${preset.width}×${preset.height} · ${preset.fps} fps",
+                    "${stringResource(preset.labelRes)} · ${preset.width}×${preset.height} · ${preset.fps} fps",
                     color = Palette.text,
                     fontSize = 13.sp,
                 )
-                Text(preset.safeArea, color = Palette.muted, fontSize = 12.sp)
+                Text(stringResource(preset.safeAreaRes), color = Palette.muted, fontSize = 12.sp)
             }
         }
         OutlinedTextField(
             value = caption,
             onValueChange = { caption = it },
-            label = { Text("Legenda e hashtags") },
+            label = { Text(stringResource(R.string.phoneAgent_captionAndHashtags)) },
             modifier = Modifier.fillMaxWidth(),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(
-                onClick = { copy("legenda", caption) },
+                onClick = { copy("caption", caption) },
                 enabled = caption.isNotBlank(),
             ) {
-                Text(if (copied == "legenda") "Legenda copiada" else "Copiar legenda")
+                Text(
+                    stringResource(
+                        if (copied == "caption") R.string.phoneAgent_captionCopied
+                        else R.string.phoneAgent_copyCaption,
+                    ),
+                )
             }
             val done = export as? ExportState.Done
             OutlinedButton(
@@ -226,16 +247,16 @@ fun AgentSection() {
                 },
                 enabled = done != null,
             ) {
-                Text("Compartilhar último vídeo")
+                Text(stringResource(R.string.phoneAgent_shareLastVideo))
             }
         }
         Text(
-            "Nada publica sozinho: você confirma a postagem no app da rede.",
+            stringResource(R.string.phoneAgent_nothingPublishes),
             color = Palette.muted,
             fontSize = 12.sp,
         )
         TextButton(onClick = { caption = "" }, enabled = caption.isNotBlank()) {
-            Text("Limpar legenda")
+            Text(stringResource(R.string.phoneAgent_clearCaption))
         }
     }
 }

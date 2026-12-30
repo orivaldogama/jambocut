@@ -758,7 +758,7 @@ private fun toolsFor(selected: Clip?, menu: Menu, mainTrackId: String?, panel: P
                 Tool(ConcatIcons.Transition, stringResource(R.string.mediaPane_transitions), active = panel == Panel.Transitions, onClick = open(Panel.Transitions)),
                 Tool(ConcatIcons.Fit, stringResource(R.string.phoneEditor_aspect), active = panel == Panel.Aspect, onClick = open(Panel.Aspect)),
                 Tool(ConcatIcons.Slot, stringResource(R.string.clipInspector_background), active = panel == Panel.Background, onClick = open(Panel.Background)),
-                Tool(ConcatIcons.Frame, "Redes", active = panel == Panel.Social, onClick = open(Panel.Social)),
+                Tool(ConcatIcons.Frame, stringResource(R.string.phoneAgent_socialTool), active = panel == Panel.Social, onClick = open(Panel.Social)),
                 Tool(ConcatIcons.Sliders, stringResource(R.string.common_adjust)) {
                     a.selectMain()
                     a.catalogue(Shelf.Effects, true)
@@ -910,8 +910,12 @@ private fun PreviewSurface(model: EditorViewModel, modifier: Modifier) {
 }
 
 /** The chosen cover in words: a frame's time, a picture, or the edit's own first frame. */
+@Composable
 private fun coverLabel(cover: org.json.JSONObject?): String = when (cover?.optString("kind")) {
-    "frame" -> "Capa: frame em ${"%.1f".format((cover?.optDouble("time", 0.0) ?: 0.0))}s"
-    "picture" -> "Capa: foto escolhida"
-    else -> "Capa: frame do começo do vídeo"
+    "frame" -> stringResource(
+        R.string.phoneAgent_coverFrameAt,
+        "%.1f".format(cover?.optDouble("time", 0.0) ?: 0.0),
+    )
+    "picture" -> stringResource(R.string.phoneAgent_coverPicture)
+    else -> stringResource(R.string.phoneAgent_coverStart)
 }
