@@ -221,3 +221,39 @@ impl Backend for Headless {
         self.api.finish();
     }
 }
+
+/// An API the caller already holds, shared with its own interface: the
+/// phone app's editor, so an agent and the screen edit the same open
+/// projects through the same locks. Requests run one at a time under the
+/// lock, as the interface's own calls do.
+pub struct Shared {
+    api: Arc<Mutex<Api>>,
+}
+
+impl Shared {
+    /// A backend over `api`, which the caller keeps using itself.
+    pub fn new(api: Arc<Mutex<Api>>) -> Shared {
+        if let Ok(mut held) = api.lock() {
+            held.add_capability("mcp");
+        }
+        Shared { api }
+    }
+}
+
+impl Backend for Shared {
+    fn call(&mut self, request: Request) -> Result<Value, ApiError> {
+        let mut api = self
+            .api
+            .lock()
+            .map_err(|_| ApiError::failed("the editor's API stopped after an earlier failure"))?;
+        match api.dispatch(request) {
+            Response::Result(reply) => serde_json::to_value(&reply)
+                .map_err(|error| ApiError::failed(format!("the reply did not encode: {error}"))),
+            Response::Error(error) => Err(error),
+        }
+    }
+
+    fn describe(&self) -> Value {
+        serde_json::json!({ "mode": "shared" })
+    }
+}
