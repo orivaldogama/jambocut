@@ -14,13 +14,22 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
+
+/** A pairing request waiting for the user's decision on the phone. */
+data class PairRequest(val id: String, val client: String, val expiresAt: Long)
+
+/** A client the user approved; only the credential's hash is kept. */
+data class PairedClient(val id: String, val name: String, val createdAt: Long)
 
 /** What the settings screen shows about the remote-control server. */
 data class McpStatus(
@@ -53,6 +62,15 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
 
     private val _status = MutableStateFlow(McpStatus())
     val status: StateFlow<McpStatus> = _status
+
+    private val _pendingPair = MutableStateFlow<PairRequest?>(null)
+    val pendingPair: StateFlow<PairRequest?> = _pendingPair
+
+    private val _pairedClients = MutableStateFlow(loadClients().map { it.toPublic() })
+    val pairedClients: StateFlow<List<PairedClient>> = _pairedClients
+
+    private var pairDecision: CompletableDeferred<Boolean>? = null
+    private var lastPairAt = 0L
 
     /** The pairing token, minted on first use and kept in app-private prefs. */
     fun token(): String {
@@ -92,6 +110,7 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
     }
 
     fun stop() {
+        decidePair(false)
         accepting?.cancel()
         accepting = null
         try {
@@ -108,7 +127,7 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
         return "http://$address:$PORT/mcp"
     }
 
-    private fun serve(client: Socket) {
+    private suspend fun serve(client: Socket) {
         client.use { socket ->
             socket.soTimeout = TIMEOUT_MS
             val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
@@ -139,10 +158,11 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
                 out.write(bytes)
                 out.flush()
             }
-            if (path != "/mcp") return reply(404, """{"error":"not found"}""")
+            if (path != "/mcp" && path != "/pair") return reply(404, """{"error":"not found"}""")
             // A browser page must never drive the editor: MCP clients send
             // no Origin, pages always do.
             if (origin != null) return reply(403, """{"error":"origin not allowed"}""")
+            if (path == "/pair") return pair(method, length, reader, ::reply)
             if (!authorized(authorization)) return reply(401, """{"error":"unauthorized"}""")
             if (method != "POST") return reply(405, """{"error":"POST only"}""")
             if (length <= 0 || length > MAX_BODY) return reply(413, """{"error":"body size"}""")
@@ -169,12 +189,131 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
         }
     }
 
+    /**
+     * Pairing by approval: an unpaired client asks, the user decides on
+     * the phone, and only then does the client get its own credential.
+     * The request waits up to [PAIR_TTL_MS]; one at a time, rate limited.
+     */
+    private suspend fun pair(
+        method: String,
+        length: Int,
+        reader: BufferedReader,
+        reply: (Int, String, String) -> Unit,
+    ) {
+        if (method != "POST") return reply(405, """{"error":"POST only"}""", "application/json")
+        if (length <= 0 || length > MAX_PAIR_BODY) {
+            return reply(413, """{"error":"body size"}""", "application/json")
+        }
+        val chars = CharArray(length)
+        var read = 0
+        while (read < length) {
+            val got = reader.read(chars, read, length - read)
+            if (got < 0) break
+            read += got
+        }
+        val name = try {
+            JSONObject(String(chars, 0, read)).optString("client")
+        } catch (_: Exception) {
+            ""
+        }.trim().take(40).ifBlank { "Agente sem nome" }
+        val now = System.currentTimeMillis()
+        if (_pendingPair.value != null || now - lastPairAt < PAIR_MIN_INTERVAL_MS) {
+            return reply(429, """{"error":"pairing busy, try again soon"}""", "application/json")
+        }
+        lastPairAt = now
+        val decision = CompletableDeferred<Boolean>()
+        pairDecision = decision
+        _pendingPair.value = PairRequest(mint().take(12), name, now + PAIR_TTL_MS)
+        Log.i(TAG, "pairing requested by $name")
+        val approved = withTimeoutOrNull(PAIR_TTL_MS) { decision.await() } ?: false
+        _pendingPair.value = null
+        pairDecision = null
+        if (!approved) {
+            return reply(403, """{"error":"pairing denied or expired"}""", "application/json")
+        }
+        val credential = mint()
+        val record = StoredClient(mint().take(12), name, now, hash(credential))
+        saveClients(loadClients() + record)
+        Log.i(TAG, "paired $name")
+        reply(
+            200,
+            JSONObject()
+                .put("credential", credential)
+                .put("client", name)
+                .put("mcp", "/mcp")
+                .toString(),
+            "application/json",
+        )
+    }
+
+    /** The user's decision on the pending pairing request, if any. */
+    fun decidePair(approve: Boolean) {
+        pairDecision?.complete(approve)
+    }
+
+    /** Revokes one paired client; its credential stops working at once. */
+    fun revokeClient(id: String) {
+        saveClients(loadClients().filterNot { it.id == id })
+    }
+
+    private data class StoredClient(
+        val id: String,
+        val name: String,
+        val createdAt: Long,
+        val hash: String,
+    ) {
+        fun toPublic() = PairedClient(id, name, createdAt)
+    }
+
+    private fun loadClients(): List<StoredClient> = try {
+        val raw = prefs.getString(KEY_CLIENTS, null) ?: return emptyList()
+        val array = JSONArray(raw)
+        (0 until array.length()).map {
+            val item = array.getJSONObject(it)
+            StoredClient(
+                item.getString("id"),
+                item.getString("name"),
+                item.optLong("createdAt"),
+                item.getString("hash"),
+            )
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    private fun saveClients(clients: List<StoredClient>) {
+        val array = JSONArray()
+        clients.forEach {
+            array.put(
+                JSONObject()
+                    .put("id", it.id)
+                    .put("name", it.name)
+                    .put("createdAt", it.createdAt)
+                    .put("hash", it.hash),
+            )
+        }
+        prefs.edit().putString(KEY_CLIENTS, array.toString()).apply()
+        _pairedClients.value = clients.map { it.toPublic() }
+    }
+
+    private fun hash(value: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
     private fun authorized(header: String?): Boolean {
         val presented = header?.removePrefix("Bearer ")?.trim() ?: return false
-        return MessageDigest.isEqual(
-            presented.toByteArray(Charsets.UTF_8),
-            token().toByteArray(Charsets.UTF_8),
-        )
+        if (MessageDigest.isEqual(
+                presented.toByteArray(Charsets.UTF_8),
+                token().toByteArray(Charsets.UTF_8),
+            )
+        ) {
+            return true
+        }
+        val presentedHash = hash(presented).toByteArray(Charsets.UTF_8)
+        return loadClients().any {
+            MessageDigest.isEqual(presentedHash, it.hash.toByteArray(Charsets.UTF_8))
+        }
     }
 
     private fun mint(): String {
@@ -199,6 +338,10 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
         private const val TAG = "jambocut-mcp"
         private const val PREFS = "app.jambocut.agent"
         private const val KEY_TOKEN = "mcp_token"
+        private const val KEY_CLIENTS = "paired_clients"
+        private const val MAX_PAIR_BODY = 4096
+        const val PAIR_TTL_MS = 110_000L
+        private const val PAIR_MIN_INTERVAL_MS = 10_000L
         private const val MAX_BODY = 16 * 1024 * 1024
         private const val TIMEOUT_MS = 120_000
     }
