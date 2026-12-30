@@ -5,7 +5,9 @@ package app.concat.editor.agent
 
 import android.content.Context
 import android.content.Intent
+import androidx.annotation.StringRes
 import androidx.core.content.FileProvider
+import app.concat.editor.R
 import app.concat.editor.export.ExportChoice
 import app.concat.editor.export.ExportQuality
 import app.concat.editor.export.ExportState
@@ -22,24 +24,42 @@ import app.concat.editor.export.ExportState
  */
 data class SocialPreset(
     val id: String,
-    val label: String,
+    @StringRes val labelRes: Int,
     val width: Int,
     val height: Int,
     val shortSide: Int,
     val fps: Int,
-    val safeArea: String,
+    @StringRes val safeAreaRes: Int,
 ) {
     fun choice(): ExportChoice = ExportChoice(shortSide, fps, ExportQuality.Recommended)
 }
 
 object SocialPresets {
     val all = listOf(
-        SocialPreset("reels", "Instagram Reels / Stories", 1080, 1920, 1080, 30, "Evite texto nos 250px de baixo e 120px do topo."),
-        SocialPreset("tiktok", "TikTok", 1080, 1920, 1080, 30, "Evite texto nos 320px de baixo e na coluna da direita."),
-        SocialPreset("facebook-reels", "Facebook Reels", 1080, 1920, 1080, 30, "Evite texto nos 250px de baixo."),
-        SocialPreset("feed-45", "Instagram feed 4:5", 1080, 1350, 1080, 30, "Legenda aparece abaixo do vídeo."),
-        SocialPreset("feed-11", "Feed quadrado 1:1", 1080, 1080, 1080, 30, "Legenda aparece abaixo do vídeo."),
-        SocialPreset("facebook-169", "Facebook vídeo 16:9", 1920, 1080, 1080, 30, "Título e descrição vão na postagem."),
+        SocialPreset(
+            "reels", R.string.phoneAgent_presetReels, 1080, 1920, 1080, 30,
+            R.string.phoneAgent_presetReelsNote,
+        ),
+        SocialPreset(
+            "tiktok", R.string.phoneAgent_presetTiktok, 1080, 1920, 1080, 30,
+            R.string.phoneAgent_presetTiktokNote,
+        ),
+        SocialPreset(
+            "facebook-reels", R.string.phoneAgent_presetFacebookReels, 1080, 1920, 1080, 30,
+            R.string.phoneAgent_presetFacebookReelsNote,
+        ),
+        SocialPreset(
+            "feed-45", R.string.phoneAgent_presetFeed45, 1080, 1350, 1080, 30,
+            R.string.phoneAgent_captionBelowVideoNote,
+        ),
+        SocialPreset(
+            "feed-11", R.string.phoneAgent_presetFeed11, 1080, 1080, 1080, 30,
+            R.string.phoneAgent_captionBelowVideoNote,
+        ),
+        SocialPreset(
+            "facebook-169", R.string.phoneAgent_presetFacebook169, 1920, 1080, 1080, 30,
+            R.string.phoneAgent_presetFacebook169Note,
+        ),
     )
 
     /** The share sheet for a finished export, with [caption] as its text. */
@@ -52,6 +72,6 @@ object SocialPresets {
             if (caption.isNotBlank()) putExtra(Intent.EXTRA_TEXT, caption)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        return Intent.createChooser(send, "Compartilhar vídeo")
+        return Intent.createChooser(send, context.getString(R.string.phoneAgent_shareVideo))
     }
 }

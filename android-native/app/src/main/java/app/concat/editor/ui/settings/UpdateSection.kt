@@ -25,10 +25,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.concat.editor.BuildConfig
+import app.concat.editor.R
 import app.concat.editor.agent.Updater
 import app.concat.editor.ui.Palette
 import java.io.File
@@ -36,8 +38,8 @@ import kotlinx.coroutines.launch
 
 /**
  * JamboCut updates from the fork's GitHub releases. Checks when Settings
- * opens and on demand; downloads and installs only on the user's tap.
- * Labels are pt-BR for now, like the agent section.
+ * opens and on demand; downloads and installs only on the user's tap. Its
+ * words are locale keys like the rest of the interface (phoneUpdate.*).
  */
 @Composable
 fun UpdateSection() {
@@ -66,20 +68,33 @@ fun UpdateSection() {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            "Versão instalada: ${BuildConfig.VERSION_NAME}",
+            stringResource(R.string.phoneUpdate_installedVersion, BuildConfig.VERSION_NAME),
             color = Palette.muted,
             fontSize = 13.sp,
         )
         when {
-            checking -> Text("Verificando atualização…", color = Palette.muted, fontSize = 13.sp)
+            checking ->
+                Text(
+                    stringResource(R.string.phoneUpdate_checking),
+                    color = Palette.muted,
+                    fontSize = 13.sp,
+                )
             state is Updater.Check.UpToDate ->
-                Text("Você já está na versão mais nova.", color = Palette.text, fontSize = 14.sp)
+                Text(
+                    stringResource(R.string.phoneUpdate_upToDate),
+                    color = Palette.text,
+                    fontSize = 14.sp,
+                )
             state is Updater.Check.Failed ->
-                Text((state as Updater.Check.Failed).message, color = Palette.muted, fontSize = 13.sp)
+                Text(
+                    stringResource((state as Updater.Check.Failed).messageRes),
+                    color = Palette.muted,
+                    fontSize = 13.sp,
+                )
             state is Updater.Check.Available -> {
                 val release = (state as Updater.Check.Available).release
                 Text(
-                    "Versão nova: ${release.name}",
+                    stringResource(R.string.phoneUpdate_newVersion, release.name),
                     color = Palette.text,
                     fontWeight = FontWeight.SemiBold,
                     fontSize = 15.sp,
@@ -88,10 +103,19 @@ fun UpdateSection() {
                     Text(release.notes, color = Palette.muted, fontSize = 13.sp)
                 }
                 val mb = release.apkSize / (1024 * 1024)
-                if (mb > 0) Text("Download de $mb MB.", color = Palette.muted, fontSize = 12.sp)
+                if (mb > 0)
+                    Text(
+                        stringResource(R.string.phoneUpdate_downloadSize, mb),
+                        color = Palette.muted,
+                        fontSize = 12.sp,
+                    )
                 progress?.let {
                     LinearProgressIndicator(progress = { it }, modifier = Modifier.fillMaxWidth())
-                    Text("Baixando… ${(it * 100).toInt()}%", color = Palette.muted, fontSize = 12.sp)
+                    Text(
+                        stringResource(R.string.phoneUpdate_downloading, (it * 100).toInt()),
+                        color = Palette.muted,
+                        fontSize = 12.sp,
+                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     when {
@@ -103,8 +127,13 @@ fun UpdateSection() {
                             }
                         }) {
                             Text(
-                                if (Updater.canInstall(context)) "Instalar atualização"
-                                else "Permitir instalar e atualizar",
+                                stringResource(
+                                    if (Updater.canInstall(context)) {
+                                        R.string.phoneUpdate_installUpdate
+                                    } else {
+                                        R.string.phoneUpdate_allowInstallAndUpdate
+                                    },
+                                ),
                             )
                         }
                         progress == null -> OutlinedButton(onClick = {
@@ -114,17 +143,16 @@ fun UpdateSection() {
                                 try {
                                     downloaded = Updater.download(context, release) { progress = it }
                                 } catch (_: Exception) {
-                                    error = "O download falhou. Confira a internet e tente de novo."
+                                    error = context.getString(R.string.phoneUpdate_downloadFailed)
                                 }
                                 progress = null
                             }
-                        }) { Text("Baixar atualização") }
+                        }) { Text(stringResource(R.string.phoneUpdate_downloadUpdate)) }
                     }
                 }
                 if (downloaded != null && !Updater.canInstall(context)) {
                     Text(
-                        "O Android vai pedir permissão para o JamboCut instalar a atualização. " +
-                            "Depois de permitir, volte aqui e toque em instalar.",
+                        stringResource(R.string.phoneUpdate_installPermissionNote),
                         color = Palette.muted,
                         fontSize = 12.sp,
                     )
@@ -134,7 +162,7 @@ fun UpdateSection() {
         error?.let { Text(it, color = Palette.muted, fontSize = 13.sp) }
         Spacer(Modifier.height(2.dp))
         OutlinedButton(onClick = { verify() }, enabled = !checking && progress == null) {
-            Text("Verificar atualização")
+            Text(stringResource(R.string.phoneUpdate_checkForUpdate))
         }
     }
 }

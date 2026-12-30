@@ -5,6 +5,7 @@ package app.concat.editor.agent
 
 import android.content.Context
 import android.util.Log
+import app.concat.editor.R
 import app.concat.editor.engine.EngineBridge
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -105,7 +106,11 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
             Log.i(TAG, "MCP listening on port $PORT")
         } catch (error: Exception) {
             Log.e(TAG, "MCP would not start", error)
-            _status.value = McpStatus(error = error.message ?: "não foi possível abrir a porta $PORT")
+            _status.value =
+                McpStatus(
+                    error = error.message
+                        ?: context.getString(R.string.phoneAgent_portError, PORT),
+                )
         }
     }
 
@@ -215,7 +220,7 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
             JSONObject(String(chars, 0, read)).optString("client")
         } catch (_: Exception) {
             ""
-        }.trim().take(40).ifBlank { "Agente sem nome" }
+        }.trim().take(40).ifBlank { context.getString(R.string.phoneAgent_unnamedAgent) }
         val now = System.currentTimeMillis()
         if (_pendingPair.value != null || now - lastPairAt < PAIR_MIN_INTERVAL_MS) {
             return reply(429, """{"error":"pairing busy, try again soon"}""", "application/json")

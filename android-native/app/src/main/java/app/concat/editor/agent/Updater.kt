@@ -7,8 +7,10 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.annotation.StringRes
 import androidx.core.content.FileProvider
 import app.concat.editor.BuildConfig
+import app.concat.editor.R
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -44,7 +46,7 @@ object Updater {
     sealed interface Check {
         data object UpToDate : Check
         data class Available(val release: Release) : Check
-        data class Failed(val message: String) : Check
+        data class Failed(@StringRes val messageRes: Int) : Check
     }
 
     /** The agent build number baked into this install (0 = plain build). */
@@ -103,7 +105,7 @@ object Updater {
                 }
             }
             if (apkUrl.isEmpty()) {
-                return@withContext Check.Failed("A versão nova ainda não tem o APK para o celular.")
+                return@withContext Check.Failed(R.string.phoneUpdate_noApkYet)
             }
             Check.Available(
                 Release(
@@ -115,7 +117,7 @@ object Updater {
                 ),
             )
         } catch (_: Exception) {
-            Check.Failed("Não deu para verificar agora. Confira a internet e tente de novo.")
+            Check.Failed(R.string.phoneUpdate_checkFailed)
         }
     }
 
@@ -139,7 +141,7 @@ object Updater {
         release: Release,
         onProgress: (Float) -> Unit,
     ): File = withContext(Dispatchers.IO) {
-        require(release.apkUrl.startsWith(DOWNLOAD_PREFIX)) { "endereço fora do fork" }
+        require(release.apkUrl.startsWith(DOWNLOAD_PREFIX)) { "address outside the fork" }
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         val target = File(dir, "JamboCut-${release.tag}-android-arm64.apk")
         val partial = File(dir, target.name + ".part")
@@ -167,7 +169,7 @@ object Updater {
             connection.disconnect()
         }
         if (target.exists()) target.delete()
-        check(partial.renameTo(target)) { "não deu para guardar o download" }
+        check(partial.renameTo(target)) { "could not save the download" }
         target
     }
 

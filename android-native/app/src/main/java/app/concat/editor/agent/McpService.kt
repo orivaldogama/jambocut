@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import app.concat.editor.MainActivity
+import app.concat.editor.R
 import app.concat.editor.concat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -73,10 +74,10 @@ class McpService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("JamboCut: controle remoto ligado")
-            .setContentText("Um agente com o token pode editar seus projetos.")
+            .setContentTitle(getString(R.string.phoneAgent_notificationTitle))
+            .setContentText(getString(R.string.phoneAgent_notificationText))
             .setContentIntent(open)
-            .addAction(0, "Desligar", stop)
+            .addAction(0, getString(R.string.phoneAgent_turnOff), stop)
             .setOngoing(true)
             .build()
     }
@@ -108,15 +109,13 @@ class McpService : Service() {
                         PAIR_NOTIFICATION_ID,
                         NotificationCompat.Builder(this@McpService, PAIR_CHANNEL)
                             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-                            .setContentTitle("Permitir que ${pending.client} controle o JamboCut?")
-                            .setContentText(
-                                "Só permita se foi você que pediu. Expira em 2 minutos.",
-                            )
+                            .setContentTitle(getString(R.string.phoneAgent_pairQuestion, pending.client))
+                            .setContentText(getString(R.string.phoneAgent_pairNotificationNote))
                             .setContentIntent(open)
                             .setPriority(NotificationCompat.PRIORITY_HIGH)
                             .setAutoCancel(true)
-                            .addAction(0, "Permitir", action(3, ACTION_PAIR_ALLOW))
-                            .addAction(0, "Negar", action(4, ACTION_PAIR_DENY))
+                            .addAction(0, getString(R.string.phoneAgent_allow), action(3, ACTION_PAIR_ALLOW))
+                            .addAction(0, getString(R.string.phoneAgent_deny), action(4, ACTION_PAIR_DENY))
                             .build(),
                     )
                 }
@@ -130,7 +129,7 @@ class McpService : Service() {
             manager.createNotificationChannel(
                 NotificationChannel(
                     PAIR_CHANNEL,
-                    "Pedidos de pareamento",
+                    getString(R.string.phoneAgent_pairChannel),
                     NotificationManager.IMPORTANCE_HIGH,
                 ),
             )
@@ -141,7 +140,11 @@ class McpService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(CHANNEL) == null) {
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL, "Controle remoto (MCP)", NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(
+                    CHANNEL,
+                    getString(R.string.phoneAgent_remoteControl),
+                    NotificationManager.IMPORTANCE_LOW,
+                ),
             )
         }
     }
