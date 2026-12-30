@@ -49,6 +49,8 @@ fun AgentSection() {
     val context = LocalContext.current
     val app = context.concat
     val status by app.mcp.status.collectAsStateWithLifecycle()
+    val pendingPair by app.mcp.pendingPair.collectAsStateWithLifecycle()
+    val pairedClients by app.mcp.pairedClients.collectAsStateWithLifecycle()
     val export by app.exports.state.collectAsStateWithLifecycle()
     var caption by remember { mutableStateOf("") }
     var copied by remember { mutableStateOf<String?>(null) }
@@ -109,6 +111,36 @@ fun AgentSection() {
                 fontSize = 12.sp,
             )
         }
+        pendingPair?.let { pending ->
+            Text(
+                "Permitir que ${pending.client} controle o JamboCut?",
+                color = Palette.text,
+                fontSize = 14.sp,
+            )
+            Text(
+                "Só permita se foi você que pediu o pareamento. O pedido expira em 2 minutos.",
+                color = Palette.muted,
+                fontSize = 12.sp,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { app.mcp.decidePair(true) }) { Text("Permitir") }
+                OutlinedButton(onClick = { app.mcp.decidePair(false) }) { Text("Negar") }
+            }
+        }
+        if (pairedClients.isNotEmpty()) {
+            Text("Agentes pareados", color = Palette.text, fontSize = 14.sp)
+            pairedClients.forEach { client ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(client.name, color = Palette.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { app.mcp.revokeClient(client.id) }) { Text("Revogar") }
+                }
+            }
+        }
+        Text(
+            "Pareamento: o agente pede acesso e você aprova aqui ou na notificação, sem copiar token.",
+            color = Palette.muted,
+            fontSize = 12.sp,
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(onClick = { copy("token", app.mcp.token()) }) {
                 Text(if (copied == "token") "Token copiado" else "Copiar token")
