@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package app.concat.editor.agent
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import app.concat.editor.BuildConfig
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+
+/**
+ * Over-the-air updates for the JamboCut fork, from the fork's own GitHub
+ * releases only — never the upstream Concat releases, whose signature
+ * differs. Nothing downloads or installs without the user tapping;
+ * Android still shows its own install confirmation.
+ *
+ * Release contract (see docs/jambocut/OTA.md): tags look like
+ * `v<upstream-version>-agent.<n>`, the APK asset is
+ * `JamboCut-<tag>-android-arm64.apk`, and the APK's versionCode is the
+ * upstream base code plus <n>, so every release installs over the last.
+ */
+object Updater {
+    private const val LATEST_RELEASE =
+        "https://api.github.com/repos/orivaldogama/jambocut/releases/latest"
+    private const val DOWNLOAD_PREFIX =
+        "https://github.com/orivaldogama/jambocut/releases/download/"
+
+    data class Release(
+        val tag: String,
+        val name: String,
+        val notes: String,
+        val apkUrl: String,
+        val apkSize: Long,
+    )
+
+    sealed interface Check {
+        data object UpToDate : Check
+        data class Available(val release: Release) : Check
+        data class Failed(val message: String) : Check
+    }
+
+    /** The agent build number baked into this install (0 = plain build). */
+    fun installedAgent(): Int {
+        val base = baseCode(BuildConfig.VERSION_NAME.substringBefore('-'))
+        return (BuildConfig.VERSION_CODE - base).coerceAtLeast(0)
+    }
+
+    private fun baseCode(version: String): Int {
+        val parts = version.split('.').mapNotNull { it.toIntOrNull() }
+        if (parts.size != 3) return 0
+        return (1 shl 24) + (parts[0] shl 16) + (parts[1] shl 8) + parts[2]
+    }
+
+    /** (upstream version, agent number) from a tag, or null if foreign. */
+    private fun parseTag(tag: String): Pair<String, Int>? {
+        val match = Regex("""^v(\d+\.\d+\.\d+)-agent\.(\d+)$""").matchEntire(tag) ?: return null
+        return match.groupValues[1] to match.groupValues[2].toInt()
+    }
+
+    private fun isNewer(tag: String): Boolean {
+        val (version, agent) = parseTag(tag) ?: return false
+        val installedVersion = BuildConfig.VERSION_NAME.substringBefore('-')
+        val cmp = compareVersions(version, installedVersion)
+        return cmp > 0 || (cmp == 0 && agent > installedAgent())
+    }
+
+    private fun compareVersions(a: String, b: String): Int {
+        val pa = a.split('.').map { it.toIntOrNull() ?: 0 }
+        val pb = b.split('.').map { it.toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(pa.size, pb.size)) {
+            val d = pa.getOrElse(i) { 0 } - pb.getOrElse(i) { 0 }
+            if (d != 0) return d
+        }
+        return 0
+    }
+
+    suspend fun check(): Check = withContext(Dispatchers.IO) {
+        try {
+            val json = JSONObject(get(LATEST_RELEASE))
+            val tag = json.optString("tag_name")
+            if (!isNewer(tag)) return@withContext Check.UpToDate
+            val assets = json.optJSONArray("assets")
+            var apkUrl = ""
+            var apkSize = 0L
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.getJSONObject(i)
+                    val name = asset.optString("name")
+                    val url = asset.optString("browser_download_url")
+                    if (name.endsWith("-android-arm64.apk") && url.startsWith(DOWNLOAD_PREFIX)) {
+                        apkUrl = url
+                        apkSize = asset.optLong("size")
+                        break
+                    }
+                }
+            }
+            if (apkUrl.isEmpty()) {
+                return@withContext Check.Failed("A versão nova ainda não tem o APK para o celular.")
+            }
+            Check.Available(
+                Release(
+                    tag = tag,
+                    name = json.optString("name").ifBlank { tag },
+                    notes = json.optString("body").trim(),
+                    apkUrl = apkUrl,
+                    apkSize = apkSize,
+                ),
+            )
+        } catch (_: Exception) {
+            Check.Failed("Não deu para verificar agora. Confira a internet e tente de novo.")
+        }
+    }
+
+    private fun get(url: String): String {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 30_000
+        connection.setRequestProperty("Accept", "application/vnd.github+json")
+        connection.setRequestProperty("User-Agent", "JamboCut/${BuildConfig.VERSION_NAME}")
+        try {
+            if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
+            return connection.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** Downloads the release APK into the cache; returns the file. */
+    suspend fun download(
+        context: Context,
+        release: Release,
+        onProgress: (Float) -> Unit,
+    ): File = withContext(Dispatchers.IO) {
+        require(release.apkUrl.startsWith(DOWNLOAD_PREFIX)) { "endereço fora do fork" }
+        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+        val target = File(dir, "JamboCut-${release.tag}-android-arm64.apk")
+        val partial = File(dir, target.name + ".part")
+        val connection = URL(release.apkUrl).openConnection() as HttpURLConnection
+        connection.connectTimeout = 15_000
+        connection.readTimeout = 60_000
+        connection.setRequestProperty("User-Agent", "JamboCut/${BuildConfig.VERSION_NAME}")
+        try {
+            if (connection.responseCode !in 200..299) error("HTTP ${connection.responseCode}")
+            val total = connection.contentLengthLong.takeIf { it > 0 } ?: release.apkSize
+            connection.inputStream.use { input ->
+                partial.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var done = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        output.write(buffer, 0, read)
+                        done += read
+                        if (total > 0) onProgress(done.toFloat() / total)
+                    }
+                }
+            }
+        } finally {
+            connection.disconnect()
+        }
+        if (target.exists()) target.delete()
+        check(partial.renameTo(target)) { "não deu para guardar o download" }
+        target
+    }
+
+    fun canInstall(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            context.packageManager.canRequestPackageInstalls()
+
+    /** The system screen where the user allows this app to install APKs. */
+    fun installPermissionIntent(context: Context): Intent =
+        Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}"),
+        )
+
+    /** Opens Android's installer for a downloaded APK. */
+    fun installIntent(context: Context, apk: File): Intent {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", apk)
+        return Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, "application/vnd.android.package-archive")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+}

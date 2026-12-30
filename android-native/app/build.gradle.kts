@@ -21,6 +21,13 @@ val concatVersion: String = Regex("""(?m)^version\s*=\s*"([^"]+)"""")
 val concatVersionCode: Int = concatVersion.substringBefore('-').split('.').map { it.toInt() }
     .let { (major, minor, patch) -> (1 shl 24) + (major shl 16) + (minor shl 8) + patch }
 
+// JamboCut fork builds between upstream releases: CI passes
+// -PjambocutBuild=<n> (the agent number of the release tag
+// v<version>-agent.<n>), so each fork APK's versionCode grows and Android
+// accepts it as an update over the previous one. Plain builds stay at the
+// upstream code. See docs/jambocut/OTA.md.
+val jambocutBuild: Int = (findProperty("jambocutBuild") as String?)?.toIntOrNull() ?: 0
+
 // The ABIs to package: the phones' arm64 unless told otherwise
 // (-Pabis=arm64-v8a,x86_64 for an emulator on an x86_64 runner).
 val abis: List<String> = (findProperty("abis") as String? ?: "arm64-v8a").split(',').map { it.trim() }
@@ -37,8 +44,8 @@ android {
         applicationId = "app.jambocut.editor"
         minSdk = 26
         targetSdk = 35
-        versionCode = concatVersionCode
-        versionName = concatVersion
+        versionCode = concatVersionCode + jambocutBuild
+        versionName = if (jambocutBuild > 0) "$concatVersion-agent.$jambocutBuild" else concatVersion
         ndk { abiFilters += abis }
         buildConfigField("boolean", "ENGINE_BINDINGS", hasEngineBindings.toString())
         // CI's emulator build only (-Psmoke=true): exports a pushed clip on
