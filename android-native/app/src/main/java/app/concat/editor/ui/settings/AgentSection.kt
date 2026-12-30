@@ -122,10 +122,14 @@ fun AgentSection() {
                 endpoint?.let { PairingQr.bitmap(PairingQr.payload(it)) }
             }
             if (qr != null) {
-                Text("Parear pelo QR", color = Palette.text, fontSize = 14.sp)
+                Text(
+                    stringResource(R.string.phoneAgent_qrHeading),
+                    color = Palette.text,
+                    fontSize = 14.sp,
+                )
                 Image(
                     bitmap = qr.asImageBitmap(),
-                    contentDescription = "QR code de pareamento do JamboCut",
+                    contentDescription = stringResource(R.string.phoneAgent_qrDescription),
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
                         .size(192.dp)
@@ -134,14 +138,12 @@ fun AgentSection() {
                         .padding(8.dp),
                 )
                 Text(
-                    "Aponte a câmera do cliente/agente para o QR: ele só aprende " +
-                        "onde pedir o pareamento neste aparelho.",
+                    stringResource(R.string.phoneAgent_qrNote),
                     color = Palette.muted,
                     fontSize = 12.sp,
                 )
                 Text(
-                    "O QR não dá acesso e não contém token. O pareamento só " +
-                        "vale depois que você aprovar aqui no aparelho.",
+                    stringResource(R.string.phoneAgent_qrWarning),
                     color = Palette.muted,
                     fontSize = 12.sp,
                 )
