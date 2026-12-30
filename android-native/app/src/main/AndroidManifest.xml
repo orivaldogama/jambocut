@@ -41,6 +41,11 @@
         </activity>
 
         <service
+            android:name=".agent.McpService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
             android:name=".export.ExportService"
             android:exported="false"
             android:foregroundServiceType="mediaProcessing|dataSync" />
