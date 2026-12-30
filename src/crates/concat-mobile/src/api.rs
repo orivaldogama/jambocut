@@ -114,6 +114,16 @@ impl EditorApi {
         call_with(&self.api, &request)
     }
 
+    /// One MCP message (JSON-RPC) answered by the `concat-mcp` catalogue
+    /// over this same API, for the app's remote-control server. The reply
+    /// as JSON, or "" for a notification. Blocking; call it off the main
+    /// thread. The tools are the desktop's, schemas and all: nothing
+    /// about an edit is decided in Kotlin.
+    pub fn mcp_call(&self, message: String) -> String {
+        let backend = concat_mcp::Shared::new(Arc::clone(&self.api));
+        concat_mcp::protocol::handle_one(&message, Box::new(backend)).unwrap_or_default()
+    }
+
     /// The picture and sound of `project_path`, which must be open here
     /// (`project.open` or `project.create` first). One at a time is what a
     /// phone wants: each holds a GPU device and an audio stream.
