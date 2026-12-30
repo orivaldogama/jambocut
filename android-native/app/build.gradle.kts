@@ -98,6 +98,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     // UniFFI's Kotlin calls the engine through JNA.
     implementation("net.java.dev.jna:jna:5.15.0@aar")
+    // QR de pareamento na tela do agente: ZXing core é só o codificador
+    // (Apache-2.0, sem dependências transitivas); nada de scanner/câmera.
+    implementation("com.google.zxing:core:3.5.3")
 }
 
 // The app's words: the same locale files the desktop reads
