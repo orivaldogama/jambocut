@@ -145,7 +145,7 @@ impl EditorApi {
         concat_mcp::protocol::handle_one_streaming(&message, Box::new(backend), move |line| {
             events.event(line.to_owned());
         })
-            .unwrap_or_default()
+        .unwrap_or_default()
     }
 
     /// The picture and sound of `project_path`, which must be open here

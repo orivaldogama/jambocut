@@ -857,7 +857,7 @@ mod tests {
                 "_meta": { "progressToken": "export-1" },
             },
         })
-            .to_string()
+        .to_string()
     }
 
     #[test]
@@ -873,7 +873,7 @@ mod tests {
                     .push(serde_json::from_str(message).expect("a JSON message"));
             },
         )
-            .expect("a reply");
+        .expect("a reply");
         let heard = heard.lock().expect("unpoisoned");
         assert!(heard.len() >= 2, "{heard:?}");
         let (progress, last) = heard.split_at(heard.len() - 1);
@@ -885,7 +885,10 @@ mod tests {
             "{heard:?}"
         );
         assert_eq!(last[0]["id"], 7);
-        assert_eq!(serde_json::from_str::<Value>(&reply).expect("JSON"), last[0]);
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply).expect("JSON"),
+            last[0]
+        );
     }
 
     #[test]
