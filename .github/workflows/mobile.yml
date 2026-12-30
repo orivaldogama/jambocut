@@ -56,8 +56,8 @@ on:
         default: false
       jambocut_build:
         description: JamboCut fork build number added to the Android versionCode
-        type: number
-        default: 0
+        type: string
+        default: '0'
     secrets:
       ANDROID_KEYSTORE:
         description: Base64 of the release keystore
