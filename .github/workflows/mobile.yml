@@ -54,6 +54,10 @@ on:
         description: Sign the APK with the repository's key; a release does, nothing else may
         type: boolean
         default: false
+      jambocut_build:
+        description: JamboCut fork build number added to the Android versionCode
+        type: number
+        default: 0
     secrets:
       ANDROID_KEYSTORE:
         description: Base64 of the release keystore
@@ -225,7 +229,7 @@ jobs:
           {
             android-native/build-rust.sh release ${{ matrix.target }}
             cd android-native
-            ./gradlew --no-daemon assembleRelease -Pabis=${{ matrix.android_abi }} ${{ !matrix.ship && '-Psmoke=true' || '' }}
+            ./gradlew --no-daemon assembleRelease -Pabis=${{ matrix.android_abi }} -PjambocutBuild=${{ inputs.jambocut_build || 0 }} ${{ !matrix.ship && '-Psmoke=true' || '' }}
           } 2>&1 | tee src/build.log
           ls -l "$APK"
 
