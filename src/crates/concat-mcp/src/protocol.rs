@@ -836,10 +836,11 @@ mod tests {
             } else {
                 ("done", 1.0)
             };
-            Ok(json!({
+            let value = json!({
                 "job": "j1", "state": state, "stage": "rendering",
                 "frame": 50, "total": 100, "fraction": fraction,
-            }))
+            });
+            Ok(value)
         }
 
         fn describe(&self) -> Value {
@@ -849,15 +850,15 @@ mod tests {
 
     /// An `export_wait` call asking for progress, as a line.
     fn export_wait_call() -> String {
-        json!({
+        let call = json!({
             "jsonrpc": "2.0", "id": 7, "method": "tools/call",
             "params": {
                 "name": "export_wait",
                 "arguments": { "job": "j1", "timeoutSeconds": 30 },
                 "_meta": { "progressToken": "export-1" },
             },
-        })
-            .to_string()
+        });
+        call.to_string()
     }
 
     #[test]
@@ -868,22 +869,18 @@ mod tests {
             &export_wait_call(),
             Box::new(Exporting { polls: 0 }),
             move |message| {
-                sink.lock()
-                    .expect("unpoisoned")
-                    .push(serde_json::from_str(message).expect("a JSON message"));
+                let message = serde_json::from_str(message).expect("a JSON message");
+                sink.lock().expect("unpoisoned").push(message);
             },
-        )
-            .expect("a reply");
+        );
+        let reply = reply.expect("a reply");
         let heard = heard.lock().expect("unpoisoned");
         assert!(heard.len() >= 2, "{heard:?}");
         let (progress, last) = heard.split_at(heard.len() - 1);
-        assert!(
-            progress
-                .iter()
-                .all(|message| message["method"] == "notifications/progress"
-                    && message["params"]["progressToken"] == "export-1"),
-            "{heard:?}"
-        );
+        for message in progress {
+            assert_eq!(message["method"], "notifications/progress");
+            assert_eq!(message["params"]["progressToken"], "export-1");
+        }
         assert_eq!(last[0]["id"], 7);
         assert_eq!(
             serde_json::from_str::<Value>(&reply).expect("JSON"),
@@ -893,8 +890,8 @@ mod tests {
 
     #[test]
     fn one_shot_answers_once_and_drops_the_progress() {
-        let reply = handle_one(&export_wait_call(), Box::new(Exporting { polls: 0 }))
-            .expect("a reply");
+        let reply = handle_one(&export_wait_call(), Box::new(Exporting { polls: 0 }));
+        let reply = reply.expect("a reply");
         let reply: Value = serde_json::from_str(&reply).expect("JSON");
         assert_eq!(reply["id"], 7);
         assert!(reply["result"].is_object(), "{reply}");
