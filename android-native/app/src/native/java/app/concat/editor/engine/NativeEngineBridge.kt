@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import uniffi.concat_mobile.ApiEvents
 import uniffi.concat_mobile.EditorApi
 import uniffi.concat_mobile.KeepAwake
+import uniffi.concat_mobile.McpEvents
 import uniffi.concat_mobile.Preview
 import uniffi.concat_mobile.setKeepAwake
 
@@ -68,6 +69,16 @@ class NativeEngineBridge(context: Context) : EngineBridge {
     override fun call(request: String): String = api.call(request)
 
     override fun mcpCall(message: String): String = api.mcpCall(message)
+
+    override fun mcpCallStreaming(message: String, onEvent: (String) -> Unit): String =
+        api.mcpCallStreaming(
+            message,
+            object : McpEvents {
+                // On the thread running the call; the server writes each
+                // message to its socket from here.
+                override fun event(json: String) = onEvent(json)
+            },
+        )
 
     override fun preview(projectPath: String): PreviewBridge = NativePreview(api.preview(projectPath))
 }

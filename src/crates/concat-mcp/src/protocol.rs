@@ -146,34 +146,65 @@ pub fn serve(
 /// request and its reply together (MCP Streamable HTTP's POST). The
 /// reply as one JSON object, or `None` for a notification, which has
 /// none. Progress notifications a tool raises on the way are dropped:
-/// this transport answers once, at the end.
+/// this transport answers once, at the end. A transport that can carry
+/// them - Streamable HTTP's `text/event-stream` answer - wants
+/// [`handle_one_streaming`] instead.
 pub fn handle_one(message: &str, backend: Box<dyn Backend>) -> Option<String> {
-    let written = std::sync::Arc::new(Mutex::new(Vec::<u8>::new()));
-    struct Sink(std::sync::Arc<Mutex<Vec<u8>>>);
-    impl Write for Sink {
+    handle_one_streaming(message, backend, |_| {})
+}
+
+/// [`handle_one`], with every message the server writes handed to
+/// `on_message` as it is written, one JSON object a call: a tool's
+/// `notifications/progress` on the way (when the client sent a
+/// `progressToken`), then the reply itself. The reply is also returned,
+/// or `None` for a notification, which writes nothing.
+pub fn handle_one_streaming(
+    message: &str,
+    backend: Box<dyn Backend>,
+    on_message: impl Fn(&str) + Send + Sync + 'static,
+) -> Option<String> {
+    /// The output stream cut back into messages: `serve` writes one
+    /// JSON object a line, so a line is a message.
+    struct Sink<F> {
+        on_message: F,
+        pending: Vec<u8>,
+        last: Arc<Mutex<Option<String>>>,
+    }
+    impl<F: Fn(&str)> Write for Sink<F> {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0
-                .lock()
-                .map_err(|_| std::io::Error::other("poisoned"))?
-                .extend_from_slice(bytes);
+            self.pending.extend_from_slice(bytes);
+            while let Some(at) = self.pending.iter().position(|&byte| byte == b'\n') {
+                let line: Vec<u8> = self.pending.drain(..=at).collect();
+                let Ok(text) = String::from_utf8(line) else {
+                    continue;
+                };
+                let text = text.trim_end();
+                if text.is_empty() {
+                    continue;
+                }
+                if let Ok(mut last) = self.last.lock() {
+                    *last = Some(text.to_owned());
+                }
+                (self.on_message)(text);
+            }
             Ok(bytes.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
     }
+    let last = Arc::new(Mutex::new(None));
     let input = std::io::Cursor::new(format!("{message}\n").into_bytes());
     serve(
         std::io::BufReader::new(input),
-        Sink(std::sync::Arc::clone(&written)),
+        Sink {
+            on_message,
+            pending: Vec::new(),
+            last: Arc::clone(&last),
+        },
         backend,
     );
-    let bytes = written.lock().ok()?.clone();
-    String::from_utf8(bytes)
-        .ok()?
-        .lines()
-        .last()
-        .map(str::to_owned)
+    last.lock().ok()?.clone()
 }
 
 /// Reads lines until the input ends: answers what needs no backend at
@@ -790,6 +821,80 @@ mod tests {
         for field in ["resultType", "ttlMs", "cacheScope"] {
             assert!(listed["result"].get(field).is_none(), "{field}: {listed}");
         }
+    }
+
+    /// A backend whose export runs once, then is done.
+    struct Exporting {
+        polls: usize,
+    }
+
+    impl Backend for Exporting {
+        fn call(&mut self, _: Request) -> Result<Value, ApiError> {
+            self.polls += 1;
+            let (state, fraction) = if self.polls == 1 {
+                ("running", 0.5)
+            } else {
+                ("done", 1.0)
+            };
+            let value = json!({
+                "job": "j1", "state": state, "stage": "rendering",
+                "frame": 50, "total": 100, "fraction": fraction,
+            });
+            Ok(value)
+        }
+
+        fn describe(&self) -> Value {
+            json!({ "mode": "test" })
+        }
+    }
+
+    /// An `export_wait` call asking for progress, as a line.
+    fn export_wait_call() -> String {
+        let call = json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {
+                "name": "export_wait",
+                "arguments": { "job": "j1", "timeoutSeconds": 30 },
+                "_meta": { "progressToken": "export-1" },
+            },
+        });
+        call.to_string()
+    }
+
+    #[test]
+    fn streaming_hands_progress_over_before_the_reply() {
+        let heard: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let sink = Arc::clone(&heard);
+        let reply = handle_one_streaming(
+            &export_wait_call(),
+            Box::new(Exporting { polls: 0 }),
+            move |message| {
+                let message = serde_json::from_str(message).expect("a JSON message");
+                sink.lock().expect("unpoisoned").push(message);
+            },
+        );
+        let reply = reply.expect("a reply");
+        let heard = heard.lock().expect("unpoisoned");
+        assert!(heard.len() >= 2, "{heard:?}");
+        let (progress, last) = heard.split_at(heard.len() - 1);
+        for message in progress {
+            assert_eq!(message["method"], "notifications/progress");
+            assert_eq!(message["params"]["progressToken"], "export-1");
+        }
+        assert_eq!(last[0]["id"], 7);
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply).expect("JSON"),
+            last[0]
+        );
+    }
+
+    #[test]
+    fn one_shot_answers_once_and_drops_the_progress() {
+        let reply = handle_one(&export_wait_call(), Box::new(Exporting { polls: 0 }));
+        let reply = reply.expect("a reply");
+        let reply: Value = serde_json::from_str(&reply).expect("JSON");
+        assert_eq!(reply["id"], 7);
+        assert!(reply["result"].is_object(), "{reply}");
     }
 
     #[test]
