@@ -31,6 +31,15 @@ pub trait ApiEvents: Send + Sync {
     fn event(&self, json: String);
 }
 
+/// Where the messages of one streamed MCP call go: each one as a JSON
+/// object - a tool's `notifications/progress`, then the reply - on the
+/// thread running the call, as it is written.
+#[uniffi::export(callback_interface)]
+pub trait McpEvents: Send + Sync {
+    /// One MCP message: `{"jsonrpc": "2.0", ...}`.
+    fn event(&self, json: String);
+}
+
 /// The phone's own text-to-speech, as the app hands it over: the read-aloud
 /// "Phone voice". The engine calls [`PhoneVoice::say`] on a worker thread,
 /// once per piece of the text, and joins the files.
@@ -122,6 +131,21 @@ impl EditorApi {
     pub fn mcp_call(&self, message: String) -> String {
         let backend = concat_mcp::Shared::new(Arc::clone(&self.api));
         concat_mcp::protocol::handle_one(&message, Box::new(backend)).unwrap_or_default()
+    }
+
+    /// [`EditorApi::mcp_call`], with every message the server writes
+    /// handed to `events` as it is written, for a transport that streams
+    /// (Streamable HTTP's `text/event-stream`): an `export_wait`'s
+    /// progress notifications arrive while it waits, and the reply last.
+    /// The reply is also returned, or "" for a notification. Blocking;
+    /// call it off the main thread.
+    pub fn mcp_call_streaming(&self, message: String, events: Box<dyn McpEvents>) -> String {
+        let events: Arc<dyn McpEvents> = Arc::from(events);
+        let backend = concat_mcp::Shared::new(Arc::clone(&self.api));
+        concat_mcp::protocol::handle_one_streaming(&message, Box::new(backend), move |line| {
+            events.event(line.to_owned());
+        })
+        .unwrap_or_default()
     }
 
     /// The picture and sound of `project_path`, which must be open here

@@ -38,6 +38,19 @@ interface EngineBridge {
     fun mcpCall(message: String): String =
         """{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"no engine in this build"}}"""
 
+    /**
+     * [mcpCall], with every message the server writes handed to [onEvent]
+     * as it is written - a long tool's progress notifications, then the
+     * reply - for the remote-control server's event stream. The reply is
+     * also returned. The stand-in has no progress to report, so its one
+     * refusal is the only event.
+     */
+    fun mcpCallStreaming(message: String, onEvent: (String) -> Unit): String {
+        val answer = mcpCall(message)
+        if (answer.isNotBlank()) onEvent(answer)
+        return answer
+    }
+
     /** The picture and sound of an open project. */
     fun preview(projectPath: String): PreviewBridge
 }

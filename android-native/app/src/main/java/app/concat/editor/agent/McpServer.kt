@@ -8,6 +8,7 @@ import android.util.Log
 import app.concat.editor.engine.EngineBridge
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -18,6 +19,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -47,7 +49,11 @@ data class McpStatus(
  * This class owns only the socket and the token. Every message goes to
  * [EngineBridge.mcpCall], which is the Rust `concat-mcp` catalogue over the
  * same editor API the screens use, so a tool means here exactly what it
- * means on the desktop. Nothing is edited in Kotlin.
+ * means on the desktop. Nothing is edited in Kotlin. A client that asks
+ * for `text/event-stream` is answered with that stream instead of one
+ * JSON body: a long tool's progress notifications (an `export_wait`
+ * whose request carried a `progressToken`) arrive as they happen, and
+ * the reply closes the stream.
  *
  * The socket listens on the local network so a tunnel or Tailscale can
  * reach it; it is plain HTTP, so it must never be exposed to the internet
@@ -138,6 +144,7 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
             var length = 0
             var authorization: String? = null
             var origin: String? = null
+            var accept: String? = null
             while (true) {
                 val line = reader.readLine() ?: break
                 if (line.isEmpty()) break
@@ -147,6 +154,7 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
                     "content-length" -> length = value.toIntOrNull() ?: 0
                     "authorization" -> authorization = value
                     "origin" -> origin = value
+                    "accept" -> accept = value
                 }
             }
             val out = socket.getOutputStream()
@@ -174,18 +182,76 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
                 read += got
             }
             val message = String(chars, 0, read)
-            val named = try {
-                JSONObject(message).optString("method").ifBlank { null }
+            val request = try {
+                JSONObject(message)
             } catch (_: Exception) {
                 null
             }
-            val answer = engine.mcpCall(message)
+            val named = request?.optString("method")?.ifBlank { null }
+            // Streamable HTTP's choice: a client that accepts an event
+            // stream gets one for a request, so progress notifications
+            // reach it while a long tool runs; a client that does not
+            // gets the one JSON reply, as before. A notification is
+            // never streamed: it has no reply to close a stream with.
+            val wantsStream = accept?.contains("text/event-stream", ignoreCase = true) == true &&
+                request != null && request.has("method") &&
+                request.has("id") && !request.isNull("id")
+            if (wantsStream) {
+                stream(message, out)
+            } else {
+                val answer = engine.mcpCall(message)
+                // A notification has no reply: 202, as Streamable HTTP has it.
+                if (answer.isBlank()) reply(202) else reply(200, answer)
+            }
             _status.value = _status.value.copy(
                 requests = _status.value.requests + 1,
                 lastMethod = named ?: _status.value.lastMethod,
             )
-            // A notification has no reply: 202, as Streamable HTTP has it.
-            if (answer.isBlank()) reply(202) else reply(200, answer)
+        }
+    }
+
+    /**
+     * One request answered as `text/event-stream`: each message the
+     * engine writes - progress notifications, then the reply - as one
+     * `message` event, flushed as it happens, and the connection closing
+     * ends the stream. A comment every [HEARTBEAT_MS] keeps a tunnel
+     * from taking a quiet export for a dead connection. A client that
+     * goes away mid-stream is not an error here: the tool runs to its
+     * end (an export keeps exporting either way) and its messages are
+     * dropped, rather than an exception crossing into the engine.
+     */
+    private fun stream(message: String, out: OutputStream) {
+        val lock = Any()
+        var broken = false
+        fun send(text: String): Boolean = synchronized(lock) {
+            if (broken) return false
+            try {
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+                true
+            } catch (_: Exception) {
+                broken = true
+                false
+            }
+        }
+        val head = "HTTP/1.1 200\r\nContent-Type: text/event-stream\r\n" +
+            "Cache-Control: no-cache\r\nX-Accel-Buffering: no\r\n" +
+            "Connection: close\r\n\r\n"
+        if (!send(head)) return
+        val heartbeat = scope.launch {
+            while (true) {
+                delay(HEARTBEAT_MS)
+                send(": keep-alive\n\n")
+            }
+        }
+        try {
+            // One JSON object a message, never a newline in it: the
+            // engine writes them a line at a time.
+            engine.mcpCallStreaming(message) { event ->
+                send("event: message\ndata: $event\n\n")
+            }
+        } finally {
+            heartbeat.cancel()
         }
     }
 
@@ -344,5 +410,6 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
         private const val PAIR_MIN_INTERVAL_MS = 10_000L
         private const val MAX_BODY = 16 * 1024 * 1024
         private const val TIMEOUT_MS = 120_000
+        private const val HEARTBEAT_MS = 15_000L
     }
 }
