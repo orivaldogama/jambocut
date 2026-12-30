@@ -67,6 +67,8 @@ class NativeEngineBridge(context: Context) : EngineBridge {
 
     override fun call(request: String): String = api.call(request)
 
+    override fun mcpCall(message: String): String = api.mcpCall(message)
+
     override fun preview(projectPath: String): PreviewBridge = NativePreview(api.preview(projectPath))
 }
 
