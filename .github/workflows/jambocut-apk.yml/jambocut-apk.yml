@@ -1,0 +1,14 @@
+name: JamboCut APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  phones:
+    uses: ./.github/workflows/mobile.yml
+    with:
+      sign: true
+    secrets: inherit
