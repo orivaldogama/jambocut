@@ -20,6 +20,13 @@ import app.concat.editor.export.ExportState
  * the editor's export keeps the project's aspect, so the frame is set when
  * the project is made or in its settings.
  */
+/**
+ * Where a network's own interface covers the frame, as fractions of the
+ * frame (top and bottom of the height, right of the width). Approximate
+ * guides for the editor preview only: they never crop or change the export.
+ */
+data class SafeInsets(val top: Float = 0f, val bottom: Float = 0f, val right: Float = 0f)
+
 data class SocialPreset(
     val id: String,
     val label: String,
@@ -28,15 +35,16 @@ data class SocialPreset(
     val shortSide: Int,
     val fps: Int,
     val safeArea: String,
+    val insets: SafeInsets = SafeInsets(),
 ) {
     fun choice(): ExportChoice = ExportChoice(shortSide, fps, ExportQuality.Recommended)
 }
 
 object SocialPresets {
     val all = listOf(
-        SocialPreset("reels", "Instagram Reels / Stories", 1080, 1920, 1080, 30, "Evite texto nos 250px de baixo e 120px do topo."),
-        SocialPreset("tiktok", "TikTok", 1080, 1920, 1080, 30, "Evite texto nos 320px de baixo e na coluna da direita."),
-        SocialPreset("facebook-reels", "Facebook Reels", 1080, 1920, 1080, 30, "Evite texto nos 250px de baixo."),
+        SocialPreset("reels", "Instagram Reels / Stories", 1080, 1920, 1080, 30, "Evite texto nos 250px de baixo e 120px do topo.", SafeInsets(top = 120f / 1920, bottom = 250f / 1920)),
+        SocialPreset("tiktok", "TikTok", 1080, 1920, 1080, 30, "Evite texto nos 320px de baixo e na coluna da direita.", SafeInsets(bottom = 320f / 1920, right = 120f / 1080)),
+        SocialPreset("facebook-reels", "Facebook Reels", 1080, 1920, 1080, 30, "Evite texto nos 250px de baixo.", SafeInsets(bottom = 250f / 1920)),
         SocialPreset("feed-45", "Instagram feed 4:5", 1080, 1350, 1080, 30, "Legenda aparece abaixo do vídeo."),
         SocialPreset("feed-11", "Feed quadrado 1:1", 1080, 1080, 1080, 30, "Legenda aparece abaixo do vídeo."),
         SocialPreset("facebook-169", "Facebook vídeo 16:9", 1920, 1080, 1080, 30, "Título e descrição vão na postagem."),
