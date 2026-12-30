@@ -23,7 +23,7 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use concat_api::{Api, ApiError, AppDirs, Request, Response, Stopper};
