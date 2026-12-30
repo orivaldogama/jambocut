@@ -23,7 +23,7 @@ pub mod schema;
 pub mod summary;
 pub mod tools;
 
-pub use backend::{Backend, Headless, Mode, Window};
+pub use backend::{Backend, Headless, Mode, Shared, Window};
 
 /// Serves MCP on standard input and output until the client closes its
 /// end, through the backend `mode` picks. Logs to standard error, which

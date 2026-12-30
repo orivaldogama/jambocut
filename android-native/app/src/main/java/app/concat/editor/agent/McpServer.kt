@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Orivaldo de Holanda Gama
+
+package app.concat.editor.agent
+
+import android.content.Context
+import android.util.Log
+import app.concat.editor.engine.EngineBridge
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+import java.security.SecureRandom
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+/** What the settings screen shows about the remote-control server. */
+data class McpStatus(
+    val running: Boolean = false,
+    val endpoint: String? = null,
+    val requests: Int = 0,
+    val lastMethod: String? = null,
+    val error: String? = null,
+)
+
+/**
+ * JamboCut's remote control: MCP Streamable HTTP on `/mcp`, off until the
+ * user turns it on in Settings, guarded by a pairing token.
+ *
+ * This class owns only the socket and the token. Every message goes to
+ * [EngineBridge.mcpCall], which is the Rust `concat-mcp` catalogue over the
+ * same editor API the screens use, so a tool means here exactly what it
+ * means on the desktop. Nothing is edited in Kotlin.
+ *
+ * The socket listens on the local network so a tunnel or Tailscale can
+ * reach it; it is plain HTTP, so it must never be exposed to the internet
+ * as it is. The token is the only credential: revoking mints a new one and
+ * stops the server.
+ */
+class McpServer(private val context: Context, private val engine: EngineBridge) {
+    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val scope = CoroutineScope(Dispatchers.IO)
+    private var socket: ServerSocket? = null
+    private var accepting: Job? = null
+
+    private val _status = MutableStateFlow(McpStatus())
+    val status: StateFlow<McpStatus> = _status
+
+    /** The pairing token, minted on first use and kept in app-private prefs. */
+    fun token(): String {
+        prefs.getString(KEY_TOKEN, null)?.let { return it }
+        val minted = mint()
+        prefs.edit().putString(KEY_TOKEN, minted).apply()
+        return minted
+    }
+
+    /** Revokes the token: a new one replaces it and the server stops. */
+    fun revoke() {
+        stop()
+        prefs.edit().putString(KEY_TOKEN, mint()).apply()
+    }
+
+    fun start() {
+        if (socket != null) return
+        try {
+            val server = ServerSocket(PORT)
+            socket = server
+            _status.value = McpStatus(running = true, endpoint = endpoint())
+            accepting = scope.launch {
+                while (!server.isClosed) {
+                    val client = try {
+                        server.accept()
+                    } catch (_: Exception) {
+                        break
+                    }
+                    launch { serve(client) }
+                }
+            }
+            Log.i(TAG, "MCP listening on port $PORT")
+        } catch (error: Exception) {
+            Log.e(TAG, "MCP would not start", error)
+            _status.value = McpStatus(error = error.message ?: "não foi possível abrir a porta $PORT")
+        }
+    }
+
+    fun stop() {
+        accepting?.cancel()
+        accepting = null
+        try {
+            socket?.close()
+        } catch (_: Exception) {
+        }
+        socket = null
+        _status.value = McpStatus()
+    }
+
+    /** `http://<wifi address>:8765/mcp`, or null with no local network. */
+    fun endpoint(): String? {
+        val address = localAddress() ?: return null
+        return "http://$address:$PORT/mcp"
+    }
+
+    private fun serve(client: Socket) {
+        client.use { socket ->
+            socket.soTimeout = TIMEOUT_MS
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+            val requestLine = reader.readLine() ?: return
+            val parts = requestLine.split(" ")
+            val method = parts.getOrNull(0).orEmpty()
+            val path = parts.getOrNull(1).orEmpty()
+            var length = 0
+            var authorization: String? = null
+            var origin: String? = null
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
+                val name = line.substringBefore(':').trim().lowercase()
+                val value = line.substringAfter(':', "").trim()
+                when (name) {
+                    "content-length" -> length = value.toIntOrNull() ?: 0
+                    "authorization" -> authorization = value
+                    "origin" -> origin = value
+                }
+            }
+            val out = socket.getOutputStream()
+            fun reply(code: Int, body: String = "", type: String = "application/json") {
+                val bytes = body.toByteArray(Charsets.UTF_8)
+                val head = "HTTP/1.1 $code\r\nContent-Type: $type\r\n" +
+                    "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                out.write(head.toByteArray(Charsets.UTF_8))
+                out.write(bytes)
+                out.flush()
+            }
+            if (path != "/mcp") return reply(404, """{"error":"not found"}""")
+            // A browser page must never drive the editor: MCP clients send
+            // no Origin, pages always do.
+            if (origin != null) return reply(403, """{"error":"origin not allowed"}""")
+            if (!authorized(authorization)) return reply(401, """{"error":"unauthorized"}""")
+            if (method != "POST") return reply(405, """{"error":"POST only"}""")
+            if (length <= 0 || length > MAX_BODY) return reply(413, """{"error":"body size"}""")
+            val chars = CharArray(length)
+            var read = 0
+            while (read < length) {
+                val got = reader.read(chars, read, length - read)
+                if (got < 0) break
+                read += got
+            }
+            val message = String(chars, 0, read)
+            val named = try {
+                JSONObject(message).optString("method").ifBlank { null }
+            } catch (_: Exception) {
+                null
+            }
+            val answer = engine.mcpCall(message)
+            _status.value = _status.value.copy(
+                requests = _status.value.requests + 1,
+                lastMethod = named ?: _status.value.lastMethod,
+            )
+            // A notification has no reply: 202, as Streamable HTTP has it.
+            if (answer.isBlank()) reply(202) else reply(200, answer)
+        }
+    }
+
+    private fun authorized(header: String?): Boolean {
+        val presented = header?.removePrefix("Bearer ")?.trim() ?: return false
+        return MessageDigest.isEqual(
+            presented.toByteArray(Charsets.UTF_8),
+            token().toByteArray(Charsets.UTF_8),
+        )
+    }
+
+    private fun mint(): String {
+        val bytes = ByteArray(24)
+        SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun localAddress(): String? = try {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .filterIsInstance<Inet4Address>()
+            .firstOrNull { it.isSiteLocalAddress }
+            ?.hostAddress
+    } catch (_: Exception) {
+        null
+    }
+
+    companion object {
+        const val PORT = 8765
+        private const val TAG = "jambocut-mcp"
+        private const val PREFS = "app.jambocut.agent"
+        private const val KEY_TOKEN = "mcp_token"
+        private const val MAX_BODY = 16 * 1024 * 1024
+        private const val TIMEOUT_MS = 120_000
+    }
+}

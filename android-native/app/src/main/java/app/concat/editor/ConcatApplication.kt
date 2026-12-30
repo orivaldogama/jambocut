@@ -5,6 +5,7 @@ package app.concat.editor
 
 import android.app.Application
 import android.content.Context
+import app.concat.editor.agent.McpServer
 import app.concat.editor.api.ConcatApi
 import app.concat.editor.engine.EngineBridge
 import app.concat.editor.engine.EngineFactory
@@ -30,6 +31,9 @@ class ConcatApplication : Application() {
     val engineFailure: Throwable? get() = engine.exceptionOrNull()
 
     val api: ConcatApi by lazy { ConcatApi(engine.getOrThrow()) }
+
+    /** Remote control (MCP over HTTP), off until Settings turns it on. */
+    val mcp: McpServer by lazy { McpServer(this, engine.getOrThrow()) }
     val exports: ExportManager by lazy { ExportManager(this, api, scope) }
     val models: ModelStore by lazy { ModelStore(this, api, scope) }
     /** The timeline's filmstrips and waveforms, cached in memory. */
