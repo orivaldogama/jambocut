@@ -31,7 +31,9 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.concat.editor.R
 import app.concat.editor.agent.SocialPreset
 import app.concat.editor.agent.SocialPresets
 import app.concat.editor.ui.components.AccentButton
@@ -90,22 +92,22 @@ fun SocialPanel(
     onCoverReset: (() -> Unit)?,
     onClose: () -> Unit,
 ) {
-    ToolPanel("Redes sociais", onClose = onClose, onConfirm = onClose) {
+    ToolPanel(stringResource(R.string.phoneAgent_socialPanelTitle), onClose = onClose, onConfirm = onClose) {
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.md)) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
                 verticalArrangement = Arrangement.spacedBy(Spacing.sm),
             ) {
                 SocialPresets.all.forEach { option ->
-                    ChoiceChip(option.label, selected = option.id == preset.id, onClick = { onPreset(option) })
+                    ChoiceChip(stringResource(option.labelRes), selected = option.id == preset.id, onClick = { onPreset(option) })
                 }
             }
-            PanelLabel("${preset.width}×${preset.height} · ${preset.fps} fps · ${preset.safeArea}")
+            PanelLabel("${preset.width}×${preset.height} · ${preset.fps} fps · ${stringResource(preset.safeAreaRes)}")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Guias de área segura", style = ConcatType.label, color = ConcatColors.fg)
+                    Text(stringResource(R.string.phoneAgent_safeAreaGuides), style = ConcatType.label, color = ConcatColors.fg)
                     Text(
-                        "Mostra no preview onde a interface da rede cobre o vídeo. Não muda a exportação.",
+                        stringResource(R.string.phoneAgent_safeAreaGuidesNote),
                         style = ConcatType.caption,
                         color = ConcatColors.fgMuted,
                     )
@@ -122,21 +124,21 @@ fun SocialPanel(
                 ) {
                     val image = remember(cover) { cover?.asImageBitmap() }
                     if (image != null) {
-                        Image(image, contentDescription = "Capa atual", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                        Image(image, contentDescription = stringResource(R.string.phoneAgent_coverCurrent), contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                     }
                 }
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Spacing.sm)) {
                     PanelLabel(coverLabel)
                     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                        AccentButton("Usar frame atual", onCoverFrame, icon = ConcatIcons.Frame)
-                        GhostButton("Foto", onCoverPicture, icon = ConcatIcons.Image)
+                        AccentButton(stringResource(R.string.phoneAgent_coverUseCurrentFrame), onCoverFrame, icon = ConcatIcons.Frame)
+                        GhostButton(stringResource(R.string.phoneAgent_coverPhoto), onCoverPicture, icon = ConcatIcons.Image)
                     }
                     if (onCoverReset != null) {
-                        GhostButton("Voltar ao começo", onCoverReset, icon = ConcatIcons.Reset)
+                        GhostButton(stringResource(R.string.phoneAgent_coverBackToStart), onCoverReset, icon = ConcatIcons.Reset)
                     }
                 }
             }
-            PanelLabel("A capa é a imagem do projeto e o frame inicial sugerido. Nada publica sozinho.")
+            PanelLabel(stringResource(R.string.phoneAgent_coverNote))
         }
     }
 }
