@@ -15,6 +15,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 concat-api.workspace = true
+concat-mcp.workspace = true
 concat-core.workspace = true
 concat-host = { workspace = true, features = ["gpu"] }
 concat-doc.workspace = true
