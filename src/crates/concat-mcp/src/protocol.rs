@@ -142,6 +142,40 @@ pub fn serve(
     backend.finish();
 }
 
+/// One message answered on its own, for a transport that carries a
+/// request and its reply together (MCP Streamable HTTP's POST). The
+/// reply as one JSON object, or `None` for a notification, which has
+/// none. Progress notifications a tool raises on the way are dropped:
+/// this transport answers once, at the end.
+pub fn handle_one(message: &str, backend: Box<dyn Backend>) -> Option<String> {
+    let written = std::sync::Arc::new(Mutex::new(Vec::<u8>::new()));
+    struct Sink(std::sync::Arc<Mutex<Vec<u8>>>);
+    impl Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .map_err(|_| std::io::Error::other("poisoned"))?
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let input = std::io::Cursor::new(format!("{message}\n").into_bytes());
+    serve(
+        std::io::BufReader::new(input),
+        Sink(std::sync::Arc::clone(&written)),
+        backend,
+    );
+    let bytes = written.lock().ok()?.clone();
+    String::from_utf8(bytes)
+        .ok()?
+        .lines()
+        .last()
+        .map(str::to_owned)
+}
+
 /// Reads lines until the input ends: answers what needs no backend at
 /// once, and queues the rest.
 fn read(
