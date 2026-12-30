@@ -32,8 +32,9 @@ android {
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
-        // The shipping app's id: this replaces the Slint app on the phone.
-        applicationId = "app.concat.editor"
+        // JamboCut fork id: separate from the official Concat app so the
+        // fork is the only JamboCut install and updates come from its releases.
+        applicationId = "app.jambocut.editor"
         minSdk = 26
         targetSdk = 35
         versionCode = concatVersionCode

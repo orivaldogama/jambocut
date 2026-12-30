@@ -25,34 +25,34 @@ import app.concat.editor.R
 import app.concat.editor.api.ClipKind
 
 /*
- * Concat's identity on the phone: the desktop's dark theme
- * (src/crates/concat/ui/theme/dark.slint) as Compose tokens. One accent,
- * lime, for every primary action, the selection and the playhead.
+ * JamboCut's identity on the phone: dark purple dashboard tokens. One
+ * accent, purple (#7C3AED), for every primary action, the selection
+ * and the playhead; green stays only for agent/status dots.
  */
 
 /** Surfaces, text, accent and status: dark.slint's values. */
 object ConcatColors {
-    val page = Color(0xFF0E0E10)
-    val launchPanel = Color(0xFF161619)
-    val launchRaised = Color(0xFF1E1E22)
-    val launchField = Color(0xFF26262B)
-    val fieldActive = Color(0xFF313138)
-    val panel = Color(0xFF212123)
-    val raised = Color(0xFF2B2B2E)
-    val well = Color(0xFF19191B)
+    val page = Color(0xFF0D0A12)
+    val launchPanel = Color(0xFF17111F)
+    val launchRaised = Color(0xFF21182E)
+    val launchField = Color(0xFF2A2138)
+    val fieldActive = Color(0xFF382C4D)
+    val panel = Color(0xFF1D1529)
+    val raised = Color(0xFF2A2138)
+    val well = Color(0xFF140F1E)
     val line = Color(0x1AFFFFFF)
     val lineStrong = Color(0x33FFFFFF)
 
-    val fg = Color(0xFFF5F5F7)
-    val fgMuted = Color(0xFFA1A1A6)
-    val fgDim = Color(0xFF6E6E73)
+    val fg = Color(0xFFF7F2FF)
+    val fgMuted = Color(0xFFC4B5FD)
+    val fgDim = Color(0xFF8B7FA8)
     val fgHot = Color(0xFFFFFFFF)
 
-    val accent = Color(0xFFCBF53F)
-    val accentHover = Color(0xFFD9FF63)
-    val accentSoft = Color(0x33CBF53F)
-    /** Ink on the accent: text and icons on a lime button. */
-    val onAccent = Color(0xFF15220A)
+    val accent = Color(0xFF7C3AED)
+    val accentHover = Color(0xFF8B5CF6)
+    val accentSoft = Color(0x337C3AED)
+    /** Ink on the accent: text and icons on a purple button. */
+    val onAccent = Color(0xFFFFFFFF)
 
     val green = Color(0xFF30D158)
     val warn = Color(0xFFFFB340)

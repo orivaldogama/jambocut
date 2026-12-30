@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- JamboCut logo B (jambo cortado), simplified for the launcher icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <path
+        android:fillColor="#65A30D"
+        android:pathData="M248,112 C286,58 352,38 420,52 C406,112 356,150 292,154 C272,145 256,130 248,112Z" />
+    <path
+        android:fillColor="#7C3AED"
+        android:pathData="M238,112 C190,112 158,142 146,196 C132,258 118,326 140,384 C154,422 194,444 238,444 L238,112Z" />
+    <path
+        android:fillColor="#FFF7ED"
+        android:pathData="M252,132 C306,144 348,184 366,244 C388,318 384,384 350,420 C324,446 286,452 252,444 Z" />
+    <path
+        android:fillColor="#7C3AED"
+        android:pathData="M282,238 L350,282 L282,326 Z" />
+</vector>
