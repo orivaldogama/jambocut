@@ -30,6 +30,14 @@ interface EngineBridge {
     /** One request, `{"method": ...}`, and its reply: `{"result": ...}` or `{"error": ...}`. */
     fun call(request: String): String
 
+    /**
+     * One MCP message answered by the engine's tool catalogue over this
+     * same API (the remote-control server); "" for a notification. The
+     * in-memory stand-in has no catalogue, so it refuses in protocol.
+     */
+    fun mcpCall(message: String): String =
+        """{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"no engine in this build"}}"""
+
     /** The picture and sound of an open project. */
     fun preview(projectPath: String): PreviewBridge
 }
