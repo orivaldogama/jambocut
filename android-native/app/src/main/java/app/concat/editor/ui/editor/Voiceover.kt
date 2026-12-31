@@ -200,7 +200,7 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
             when (val state = ui.state) {
                 VoiceoverState.Idle -> {
                     SectionLabel(stringResource(R.string.phoneVoiceover_hint))
-                    Button(shape = RoundedCornerShape(4.dp), onClick = ::begin,
+                    Button(onClick = ::begin,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF375F)),
                         modifier = Modifier.size(84.dp),
