@@ -121,6 +121,8 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
             if (!models.loaded) item { Text(stringResource(R.string.phoneCommon_loading), color = Palette.muted, fontSize = 12.sp) }
             item { Heading(stringResource(R.string.phoneAi_heading)) }
             item { ProvidersSection() }
+            item { Heading(stringResource(R.string.phoneAssets_heading)) }
+            item { AssetsSection() }
             item { Heading(stringResource(R.string.phoneAgent_heading)) }
             item { AgentSection() }
             item { Heading(stringResource(R.string.phoneUpdate_heading)) }

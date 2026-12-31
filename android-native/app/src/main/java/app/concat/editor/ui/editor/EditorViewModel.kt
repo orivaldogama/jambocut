@@ -291,6 +291,23 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
+    /**
+     * A downloaded asset file (the Assets panel) into the bin and onto
+     * the timeline, as a picked file lands: sound at the playhead,
+     * picture after the last picture.
+     */
+    fun placeFile(file: String, audio: Boolean, label: String) {
+        change(label) {
+            val after = api.import(path, file)
+            val id = after.createdId ?: after.media.firstOrNull { it.path == file || File(it.path).name == File(file).name }?.id
+                ?: return@change after
+            val start = if (audio) _ui.value.position else after.pictureEnd
+            val view = apply(Commands.addClipsInSequence(listOf(id), start))
+            view.createdId?.let { created -> _ui.update { it.copy(selected = created) } }
+            view
+        }
+    }
+
     // -- effects, filters, transitions --
 
     /**
