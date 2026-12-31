@@ -359,11 +359,11 @@ private fun CaptionStyleCards(styles: List<CaptionStyleCard>, picked: String, on
         for (style in styles) {
             val chosen = style.id == picked
             Column(
-                Modifier.width(128.dp).clip(RoundedCornerShape(10.dp)).clickable { onPick(style.id) },
+                Modifier.width(128.dp).clip(RoundedCornerShape(4.dp)).clickable { onPick(style.id) },
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                val frame = Modifier.width(128.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(10.dp))
-                    .border(if (chosen) 2.dp else 1.dp, if (chosen) ConcatColors.accent else ConcatColors.line, RoundedCornerShape(10.dp))
+                val frame = Modifier.width(128.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(4.dp))
+                    .border(if (chosen) 2.dp else 1.dp, if (chosen) ConcatColors.accent else ConcatColors.line, RoundedCornerShape(4.dp))
                 CaptionCardPicture(style, playing = chosen, modifier = frame)
                 Text(
                     style.nameKey?.let(CAPTION_STYLE_NAMES::get)?.let { stringResource(it) } ?: style.name,

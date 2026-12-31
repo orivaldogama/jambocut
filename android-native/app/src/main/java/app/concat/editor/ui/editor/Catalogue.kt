@@ -196,11 +196,11 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
 private fun PackageTile(pkg: PackageInfo, enabled: Boolean, onClick: () -> Unit) {
     val hue = (pkg.id.hashCode() and 0xff) * 360f / 256f
     Column(
-        Modifier.clip(RoundedCornerShape(10.dp)).clickable(enabled = enabled, onClick = onClick).padding(4.dp),
+        Modifier.clip(RoundedCornerShape(4.dp)).clickable(enabled = enabled, onClick = onClick).padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp))
+            Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(4.dp))
                 .background(Color.hsv(hue, 0.45f, if (enabled) 0.55f else 0.3f)),
             contentAlignment = Alignment.Center,
         ) {
@@ -260,7 +260,7 @@ private fun LinkCard(clip: Clip, field: String, index: Int, link: AppliedEffect,
     // picking another, not adjusted here.
     val adjustable = clip.kind != ClipKind.Transition
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.raised).padding(12.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(Palette.raised).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {

@@ -255,6 +255,39 @@ class ChatClient {
         complete(provider, apiKey, model, messages, null) {}
     }
 
+    /**
+     * The account's models, and the key's proof: `GET /models` on the
+     * same OpenAI-compatible base every provider here answers -
+     * Gemini's compatible endpoint included. A wrong key fails here
+     * with the provider's own words, before anything is saved.
+     * Blocking: call it off the main thread.
+     */
+    fun listModels(provider: AiProvider, apiKey: String): List<ProviderModel> {
+        cancelled = false
+        val conn = URL(provider.baseUrl + "/models").openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
+        conn.connectTimeout = 20_000
+        conn.readTimeout = 60_000
+        conn.setRequestProperty("Authorization", "Bearer $apiKey")
+        if (provider == AiProvider.OpenRouter) {
+            conn.setRequestProperty("X-Title", "JamboCut")
+        }
+        connection = conn
+        try {
+            if (conn.responseCode !in 200..299) throw failure(provider, conn)
+            val body = conn.inputStream.bufferedReader().readText()
+            return ProviderModels.ordered(ProviderModels.parse(body), provider.models)
+        } catch (error: ProviderException) {
+            throw error
+        } catch (error: Exception) {
+            if (cancelled) throw ProviderException(CANCELLED)
+            throw ProviderException(error.message ?: "network")
+        } finally {
+            connection = null
+            conn.disconnect()
+        }
+    }
+
     private fun open(provider: AiProvider, apiKey: String, path: String): HttpURLConnection {
         val conn = URL(provider.baseUrl + path).openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
@@ -274,14 +307,11 @@ class ChatClient {
             conn.errorStream?.bufferedReader()?.readText().orEmpty()
         }.getOrDefault("")
         // OpenAI-shaped errors carry error.message; NVIDIA sometimes
-        // answers with a bare detail/title instead.
-        val detail = runCatching {
-            val json = JSONObject(text)
-            json.optJSONObject("error")?.optString("message").orEmpty()
-                .ifEmpty { json.optString("detail") }
-                .ifEmpty { json.optString("title") }
-        }.getOrDefault("")
-        return ProviderException("${provider.label} ${conn.responseCode}: $detail".trim())
+        // answers with a bare detail/title instead. ProviderModels
+        // reads both, and the unit tests pin the wording down.
+        return ProviderException(
+            ProviderModels.errorMessage(provider.label, conn.responseCode, text),
+        )
     }
 
     private fun readStream(

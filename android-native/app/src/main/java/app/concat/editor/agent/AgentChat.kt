@@ -29,6 +29,7 @@ class AgentChat(
     private val engine: EngineBridge,
     private val store: ProviderStore,
     private val projectPath: String,
+    private val memory: AgentMemoryStore? = null,
 ) {
     /** What the chat screen hears as a turn runs. */
     interface Listener {
@@ -48,7 +49,29 @@ class AgentChat(
     val busy: Boolean get() = running?.isActive == true
 
     init {
-        history.put(JSONObject().put("role", "system").put("content", SYSTEM))
+        // Base + the user's soul + this project's MEMORIA.md, and the
+        // saved conversation, so reopening continues where it stopped
+        // whichever provider or model is chosen now.
+        val prompt = assembleSystemPrompt(
+            SYSTEM, memory?.soul, memory?.projectMemory(),
+        )
+        history.put(JSONObject().put("role", "system").put("content", prompt))
+        memory?.loadHistory()?.forEach { entry ->
+            when (entry.role) {
+                "user" -> history.put(
+                    JSONObject().put("role", "user").put("content", entry.text),
+                )
+                "agent" -> history.put(
+                    JSONObject().put("role", "assistant").put("content", entry.text),
+                )
+            }
+        }
+    }
+
+    /** Forgets the conversation; the project memory stays. */
+    fun clearHistory() {
+        while (history.length() > 1) history.remove(history.length() - 1)
+        memory?.clearHistory()
     }
 
     /** Stops the generation and any tool wait; the editor keeps what ran. */

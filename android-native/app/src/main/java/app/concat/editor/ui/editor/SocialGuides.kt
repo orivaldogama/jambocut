@@ -34,6 +34,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.concat.editor.R
+import app.concat.editor.concat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import app.concat.editor.agent.SocialPreset
 import app.concat.editor.agent.SocialPresets
 import app.concat.editor.ui.components.AccentButton
@@ -139,6 +143,55 @@ fun SocialPanel(
                 }
             }
             PanelLabel(stringResource(R.string.phoneAgent_coverNote))
+            // Caption and sharing live with the project now, not in
+            // Settings: copy the caption, share the last export
+            // through Android's sheet. Nothing publishes itself.
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val export by context.concat.exports.state
+                .collectAsStateWithLifecycle()
+            var caption by androidx.compose.runtime.remember {
+                androidx.compose.runtime.mutableStateOf("")
+            }
+            var copied by androidx.compose.runtime.remember {
+                androidx.compose.runtime.mutableStateOf(false)
+            }
+            androidx.compose.material3.OutlinedTextField(
+                value = caption,
+                onValueChange = { caption = it },
+                label = {
+                    Text(stringResource(R.string.phoneAgent_captionAndHashtags))
+                },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
+                GhostButton(
+                    stringResource(
+                        if (copied) R.string.phoneAgent_captionCopied
+                        else R.string.phoneAgent_copyCaption
+                    ),
+                    {
+                        context.getSystemService(
+                            android.content.ClipboardManager::class.java,
+                        ).setPrimaryClip(
+                            android.content.ClipData.newPlainText("caption", caption),
+                        )
+                        copied = true
+                    },
+                )
+                val done = export as? app.concat.editor.export.ExportState.Done
+                AccentButton(
+                    stringResource(R.string.phoneAgent_shareLastVideo),
+                    {
+                        if (done != null) {
+                            context.startActivity(
+                                SocialPresets.shareIntent(context, done, caption),
+                            )
+                        }
+                    },
+                    enabled = done != null,
+                )
+            }
+            PanelLabel(stringResource(R.string.phoneAgent_nothingPublishes))
         }
     }
 }

@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,25 +40,23 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.concat.editor.R
 import app.concat.editor.agent.McpService
 import app.concat.editor.agent.PairingQr
-import app.concat.editor.agent.SocialPresets
 import app.concat.editor.concat
-import app.concat.editor.export.ExportState
 import app.concat.editor.ui.Palette
 
 /**
- * JamboCut's agent section: the MCP remote control (opt-in, token pairing,
- * revocation) and the social export presets with Android sharing. Its words
- * are locale keys like the rest of the interface (phoneAgent.*).
+ * JamboCut's agent connection: the MCP remote control (opt-in, token
+ * pairing, revocation), on its own settings page. The social export
+ * presets that used to share this section live in SocialSection.
+ * Its words are locale keys like the rest of the interface
+ * (phoneAgent.*).
  */
 @Composable
-fun AgentSection() {
+fun AgentConnectionSection() {
     val context = LocalContext.current
     val app = context.concat
     val status by app.mcp.status.collectAsStateWithLifecycle()
     val pendingPair by app.mcp.pendingPair.collectAsStateWithLifecycle()
     val pairedClients by app.mcp.pairedClients.collectAsStateWithLifecycle()
-    val export by app.exports.state.collectAsStateWithLifecycle()
-    var caption by remember { mutableStateOf("") }
     var copied by remember { mutableStateOf<String?>(null) }
 
     fun copy(label: String, value: String) {
@@ -69,7 +66,7 @@ fun AgentSection() {
     }
 
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(Palette.surface).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -133,7 +130,7 @@ fun AgentSection() {
                     modifier = Modifier
                         .align(Alignment.CenterHorizontally)
                         .size(192.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(4.dp))
                         .background(Color.White)
                         .padding(8.dp),
                 )
@@ -203,60 +200,5 @@ fun AgentSection() {
             color = Palette.muted,
             fontSize = 12.sp,
         )
-    }
-
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(stringResource(R.string.phoneAgent_socialExport), color = Palette.text, fontSize = 15.sp)
-        SocialPresets.all.forEach { preset ->
-            Column {
-                Text(
-                    "${stringResource(preset.labelRes)} · ${preset.width}×${preset.height} · ${preset.fps} fps",
-                    color = Palette.text,
-                    fontSize = 13.sp,
-                )
-                Text(stringResource(preset.safeAreaRes), color = Palette.muted, fontSize = 12.sp)
-            }
-        }
-        OutlinedTextField(
-            value = caption,
-            onValueChange = { caption = it },
-            label = { Text(stringResource(R.string.phoneAgent_captionAndHashtags)) },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = { copy("caption", caption) },
-                enabled = caption.isNotBlank(),
-            ) {
-                Text(
-                    stringResource(
-                        if (copied == "caption") R.string.phoneAgent_captionCopied
-                        else R.string.phoneAgent_copyCaption,
-                    ),
-                )
-            }
-            val done = export as? ExportState.Done
-            OutlinedButton(
-                onClick = {
-                    if (done != null) {
-                        context.startActivity(SocialPresets.shareIntent(context, done, caption))
-                    }
-                },
-                enabled = done != null,
-            ) {
-                Text(stringResource(R.string.phoneAgent_shareLastVideo))
-            }
-        }
-        Text(
-            stringResource(R.string.phoneAgent_nothingPublishes),
-            color = Palette.muted,
-            fontSize = 12.sp,
-        )
-        TextButton(onClick = { caption = "" }, enabled = caption.isNotBlank()) {
-            Text(stringResource(R.string.phoneAgent_clearCaption))
-        }
     }
 }

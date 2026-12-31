@@ -3,18 +3,17 @@
 
 package app.concat.editor.ui.settings
 
+import android.app.Activity
 import android.app.Application
 import android.content.ClipData
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.BackHandler
-import app.concat.editor.R
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.res.stringArrayResource
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -43,7 +43,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringArrayResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,6 +56,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.concat.editor.BuildConfig
+import app.concat.editor.R
+import app.concat.editor.ui.ThemeMode
+import app.concat.editor.ui.theme.Appearance
+import app.concat.editor.agent.AiProvider
+import app.concat.editor.agent.ProviderStore
 import app.concat.editor.api.ModelInfo
 import app.concat.editor.api.VersionInfo
 import app.concat.editor.concat
@@ -84,83 +92,176 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 }
 
+/** The settings pages: one category, one page, a clear way back. */
+private enum class SettingsPage { Home, Appearance, Keys, Agent, Models, Updates, About }
+
 /**
- * Settings: the speech models (download, delete) and what this build is.
- * There is no log to share: the API offers none, so the engine's lines go
- * to logcat only.
+ * Settings by category, each with its own page - no endless single
+ * page to scroll: third-party keys, agent and connection, social
+ * networks, models and language, updates, about. The content of
+ * each page is the section that used to sit in the long list,
+ * moved, not rewritten.
  */
 @Composable
 fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
     val models by model.models.state.collectAsStateWithLifecycle()
     val version by model.version.collectAsStateWithLifecycle()
     var deleting by remember { mutableStateOf<ModelInfo?>(null) }
+    var page by remember { mutableStateOf(SettingsPage.Home) }
     LaunchedEffect(Unit) { model.load() }
-    BackHandler(onBack = onBack)
+    val goBack = { if (page == SettingsPage.Home) onBack() else page = SettingsPage.Home }
+    BackHandler(onBack = goBack)
 
     Column(Modifier.fillMaxSize().background(Palette.background).safeDrawingPadding()) {
-        Row(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) {
-                Icon(ConcatIcons.ChevronLeft, contentDescription = stringResource(R.string.phoneCommon_back), tint = Palette.text)
+        Row(
+            Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = goBack) {
+                Icon(
+                    ConcatIcons.ChevronLeft,
+                    contentDescription = stringResource(R.string.phoneCommon_back),
+                    tint = Palette.text,
+                )
             }
-            Text(stringResource(R.string.common_settings), color = Palette.text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            Text(
+                stringResource(
+                    when (page) {
+                        SettingsPage.Home -> R.string.common_settings
+                        SettingsPage.Appearance -> R.string.phoneSettings_appearance
+                        SettingsPage.Keys -> R.string.phoneSettings_thirdPartyKeys
+                        SettingsPage.Agent -> R.string.phoneSettings_agentConnection
+                        SettingsPage.Models -> R.string.phoneSettings_modelsAndLanguage
+                        SettingsPage.Updates -> R.string.phoneUpdate_heading
+                        SettingsPage.About -> R.string.settings_about
+                    },
+                ),
+                color = Palette.text, fontWeight = FontWeight.SemiBold, fontSize = 18.sp,
+            )
         }
+        val window = app.concat.editor.ui.windowClass(
+            androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp,
+        )
+        val twoPane = app.concat.editor.ui.settingsTwoPane(window)
+        if (twoPane) {
+            Row(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier.width(320.dp).padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CategoryList { page = it }
+                }
+                Box(
+                    Modifier.width(1.dp).fillMaxSize()
+                        .background(app.concat.editor.ui.theme.ConcatColors.line),
+                )
+                SettingsDetail(
+                    page, model, models, version,
+                    onDeleteModel = { deleting = it },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
         LazyColumn(
             Modifier.fillMaxSize().padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item { Heading(stringResource(R.string.settings_language)) }
-            item { LanguageRow() }
-            item { Heading(stringResource(R.string.phoneSettings_captionsModels)) }
-            items(models.info.transcribers, key = { "t-${it.id}" }) { info ->
-                ModelRow(info, models.downloads[info.id]?.fraction, onDownload = { model.models.download(info) }, onDelete = { deleting = info })
-            }
-            item { Heading(stringResource(R.string.phoneSettings_readAloudModels)) }
-            items(models.info.speech, key = { "s-${it.id}" }) { info ->
-                ModelRow(info, models.downloads[info.id]?.fraction, onDownload = { model.models.download(info) }, onDelete = { deleting = info })
-            }
-            if (!models.loaded) item { Text(stringResource(R.string.phoneCommon_loading), color = Palette.muted, fontSize = 12.sp) }
-            item { Heading(stringResource(R.string.phoneAi_heading)) }
-            item { ProvidersSection() }
-            item { Heading(stringResource(R.string.phoneAssets_heading)) }
-            item { AssetsSection() }
-            item { Heading(stringResource(R.string.phoneAgent_heading)) }
-            item { AgentSection() }
-            item { Heading(stringResource(R.string.phoneUpdate_heading)) }
-            item { UpdateSection() }
-            item { Heading(stringResource(R.string.settings_about)) }
-            item {
-                Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    About(stringResource(R.string.phoneSettings_app), "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                    // What a bug report needs, kept off the screen: copied whole.
-                    val context = LocalContext.current
-                    var copied by remember { mutableStateOf(false) }
-                    TextButton(onClick = {
-                        val details = listOf(
-                            "Concat ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                            "Engine ${version?.concat ?: "?"}, API ${version?.apiVersion ?: "?"}" + if (model.fake) ", in memory" else "",
-                            "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, Android ${android.os.Build.VERSION.RELEASE} (API ${android.os.Build.VERSION.SDK_INT})",
-                            "ABI ${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "?"}",
-                        ).joinToString("\n")
-                        context.getSystemService(android.content.ClipboardManager::class.java)
-                            .setPrimaryClip(ClipData.newPlainText("Concat", details))
-                        copied = true
-                    }) {
-                        Text(stringResource(if (copied) R.string.phoneSettings_copied else R.string.phoneSettings_copyDetails))
+            when (page) {
+                SettingsPage.Home -> item { CategoryList { page = it } }
+                SettingsPage.Appearance -> item { AppearanceSection() }
+                SettingsPage.Keys -> item { ThirdPartyKeysSection() }
+                SettingsPage.Agent -> item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SoulSection()
+                        AgentConnectionSection()
+                    }
+                }
+                SettingsPage.Updates -> item { UpdateSection() }
+                SettingsPage.Models -> {
+                    item { Heading(stringResource(R.string.settings_language)) }
+                    item { LanguageRow() }
+                    item { Heading(stringResource(R.string.phoneSettings_captionsModels)) }
+                    items(models.info.transcribers, key = { "t-${it.id}" }) { info ->
+                        ModelRow(
+                            info, models.downloads[info.id]?.fraction,
+                            onDownload = { model.models.download(info) },
+                            onDelete = { deleting = info },
+                        )
+                    }
+                    item { Heading(stringResource(R.string.phoneSettings_readAloudModels)) }
+                    items(models.info.speech, key = { "s-${it.id}" }) { info ->
+                        ModelRow(
+                            info, models.downloads[info.id]?.fraction,
+                            onDownload = { model.models.download(info) },
+                            onDelete = { deleting = info },
+                        )
+                    }
+                    if (!models.loaded) {
+                        item {
+                            Text(
+                                stringResource(R.string.phoneCommon_loading),
+                                color = Palette.muted, fontSize = 12.sp,
+                            )
+                        }
+                    }
+                }
+                SettingsPage.About -> {
+                    item {
+                        Column(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
+                                .background(Palette.surface).padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            About(
+                                stringResource(R.string.phoneSettings_app),
+                                "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                            )
+                            // What a bug report needs, kept off the screen: copied whole.
+                            val context = LocalContext.current
+                            var copied by remember { mutableStateOf(false) }
+                            TextButton(onClick = {
+                                val details = listOf(
+                                    "Concat ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                                    "Engine ${version?.concat ?: "?"}, API ${version?.apiVersion ?: "?"}" +
+                                        if (model.fake) ", in memory" else "",
+                                    "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}, " +
+                                        "Android ${android.os.Build.VERSION.RELEASE} " +
+                                        "(API ${android.os.Build.VERSION.SDK_INT})",
+                                    "ABI ${android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "?"}",
+                                ).joinToString("\n")
+                                context.getSystemService(android.content.ClipboardManager::class.java)
+                                    .setPrimaryClip(ClipData.newPlainText("Concat", details))
+                                copied = true
+                            }) {
+                                Text(
+                                    stringResource(
+                                        if (copied) R.string.phoneSettings_copied
+                                        else R.string.phoneSettings_copyDetails,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        val context = LocalContext.current
+                        var noLog by remember { mutableStateOf(false) }
+                        OutlinedButton(
+                            onClick = { noLog = !shareLatestLog(context) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.phoneSettings_shareLog))
+                        }
+                        if (noLog) {
+                            Text(
+                                stringResource(R.string.phoneSettings_noLog),
+                                color = Palette.muted, fontSize = 12.sp,
+                            )
+                        }
                     }
                 }
             }
-            item {
-                val context = LocalContext.current
-                var noLog by remember { mutableStateOf(false) }
-                OutlinedButton(onClick = { noLog = !shareLatestLog(context) }, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.phoneSettings_shareLog))
-                }
-                if (noLog) Text(stringResource(R.string.phoneSettings_noLog), color = Palette.muted, fontSize = 12.sp)
-            }
             item { Spacer(Modifier.height(24.dp)) }
+        }
         }
     }
 
@@ -173,20 +274,119 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                     deleting = null
                 }) { Text(stringResource(R.string.common_delete)) }
             },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.phoneSettings_keep)) } },
-            text = { Text(stringResource(R.string.phoneSettings_deleteModel, info.label, sizeLabel(info.sizeBytes))) },
+            dismissButton = {
+                TextButton(onClick = { deleting = null }) {
+                    Text(stringResource(R.string.phoneSettings_keep))
+                }
+            },
+            text = {
+                Text(
+                    stringResource(
+                        R.string.phoneSettings_deleteModel,
+                        info.label, sizeLabel(info.sizeBytes),
+                    ),
+                )
+            },
         )
     }
     models.error?.let { message ->
         AlertDialog(
             onDismissRequest = model.models::dismissError,
-            confirmButton = { TextButton(onClick = model.models::dismissError) { Text(stringResource(R.string.phoneCommon_ok)) } },
+            confirmButton = {
+                TextButton(onClick = model.models::dismissError) {
+                    Text(stringResource(R.string.phoneCommon_ok))
+                }
+            },
             text = { Text(message) },
         )
     }
 }
 
-/** The app's language: the phone's own, or one of the 27 Concat speaks. */
+/** The categories, each saying where it stands before you open it. */
+@Composable
+private fun CategoryList(onOpen: (SettingsPage) -> Unit) {
+    val context = LocalContext.current
+    val app = context.concat
+    val store = remember { ProviderStore(context) }
+    val mcpStatus by app.mcp.status.collectAsStateWithLifecycle()
+    val configured = AiProvider.entries.count { store.hasKey(it) } +
+        if (store.hasPixabayKey()) 1 else 0
+    val total = AiProvider.entries.size + 1
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        CategoryRow(
+            icon = ConcatIcons.Eye,
+            title = stringResource(R.string.phoneSettings_appearance),
+            subtitle = stringResource(
+                when (Appearance.mode) {
+                    ThemeMode.System -> R.string.phoneSettings_themeSystem
+                    ThemeMode.Light -> R.string.phoneSettings_themeLight
+                    ThemeMode.Dark -> R.string.phoneSettings_themeDark
+                },
+            ),
+        ) { onOpen(SettingsPage.Appearance) }
+        CategoryRow(
+            icon = ConcatIcons.Lock,
+            title = stringResource(R.string.phoneSettings_thirdPartyKeys),
+            subtitle = stringResource(
+                R.string.phoneSettings_keysSummary, configured, total,
+            ) + " · " + store.provider.label,
+        ) { onOpen(SettingsPage.Keys) }
+        CategoryRow(
+            icon = ConcatIcons.Sparkle,
+            title = stringResource(R.string.phoneSettings_agentConnection),
+            subtitle = stringResource(
+                if (mcpStatus.running) R.string.phoneSettings_agentOn
+                else R.string.phoneSettings_agentOff,
+            ),
+        ) { onOpen(SettingsPage.Agent) }
+        CategoryRow(
+            icon = ConcatIcons.Sliders,
+            title = stringResource(R.string.phoneSettings_modelsAndLanguage),
+            subtitle = stringResource(R.string.phoneSettings_modelsAndLanguageNote),
+        ) { onOpen(SettingsPage.Models) }
+        CategoryRow(
+            icon = ConcatIcons.ArrowUpRight,
+            title = stringResource(R.string.phoneUpdate_heading),
+            subtitle = stringResource(
+                R.string.phoneUpdate_installedVersion, BuildConfig.VERSION_NAME,
+            ),
+        ) { onOpen(SettingsPage.Updates) }
+        CategoryRow(
+            icon = ConcatIcons.Info,
+            title = stringResource(R.string.settings_about),
+            subtitle = "JamboCut ${BuildConfig.VERSION_NAME}",
+        ) { onOpen(SettingsPage.About) }
+    }
+}
+
+@Composable
+private fun CategoryRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(Palette.surface)
+            .clickable(onClick = onClick).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)).background(Palette.raised),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = Palette.accent, modifier = Modifier.size(20.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, color = Palette.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            Text(subtitle, color = Palette.muted, fontSize = 12.sp)
+        }
+        Icon(ConcatIcons.ChevronRight, contentDescription = null, tint = Palette.muted)
+    }
+}
+
 @Composable
 private fun LanguageRow() {
     val context = LocalContext.current
@@ -198,7 +398,7 @@ private fun LanguageRow() {
     val picked = AppLanguage.picked(context)
     val shown = picked?.let { tag -> tags.indexOfFirst { it.equals(tag, ignoreCase = true) }.takeIf { it >= 0 }?.let { names[it] } } ?: phone
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface)
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(Palette.surface)
             .clickable { choosing = true }.padding(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -249,7 +449,7 @@ private fun About(label: String, value: String) {
 
 @Composable
 private fun ModelRow(info: ModelInfo, progress: Float?, onDownload: () -> Unit, onDelete: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(Palette.surface).padding(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(info.label, color = Palette.text, fontWeight = FontWeight.Medium)
@@ -289,4 +489,175 @@ private fun shareLatestLog(context: Context): Boolean {
     send.clipData = ClipData.newRawUri(newest.name, uri)
     context.startActivity(Intent.createChooser(send, context.getString(R.string.phoneSettings_shareLog)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     return true
+}
+
+/** Appearance: system, light or dark, one theme for the whole app. */
+@Composable
+private fun AppearanceSection() {
+    val context = LocalContext.current
+    val mode = app.concat.editor.ui.theme.Appearance.mode
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            stringResource(R.string.phoneSettings_appearanceNote),
+            color = Palette.muted, fontSize = 12.sp,
+        )
+        for (option in ThemeMode.entries) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
+                    .background(Palette.surface)
+                    .clickable {
+                        app.concat.editor.ui.theme.Appearance.pick(context, option)
+                    }
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    if (option == mode) "[x]" else "[ ]",
+                    color = Palette.accent, fontWeight = FontWeight.Bold,
+                )
+                Icon(
+                    when (option) {
+                        ThemeMode.System -> ConcatIcons.Eye
+                        ThemeMode.Light -> ConcatIcons.Sun
+                        ThemeMode.Dark -> ConcatIcons.Moon
+                    },
+                    contentDescription = null, tint = Palette.accent,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    stringResource(
+                        when (option) {
+                            ThemeMode.System ->
+                                R.string.phoneSettings_themeSystem
+                            ThemeMode.Light ->
+                                R.string.phoneSettings_themeLight
+                            ThemeMode.Dark ->
+                                R.string.phoneSettings_themeDark
+                        },
+                    ),
+                    color = Palette.text, fontSize = 15.sp,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The agent's soul: standing instructions for every project, edited
+ * here, read into the system prompt before the project's MEMORIA.md.
+ */
+@Composable
+private fun SoulSection() {
+    val context = LocalContext.current
+    val memory = remember {
+        app.concat.editor.agent.AgentMemoryStore(context, null)
+    }
+    var soul by remember { mutableStateOf(memory.soul) }
+    var saved by remember { mutableStateOf(false) }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
+            .background(Palette.surface).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            stringResource(R.string.phoneAi_soul),
+            color = Palette.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+        )
+        Text(
+            stringResource(R.string.phoneAi_soulNote),
+            color = Palette.muted, fontSize = 12.sp,
+        )
+        androidx.compose.material3.OutlinedTextField(
+            value = soul,
+            onValueChange = {
+                soul = it
+                saved = false
+            },
+            modifier = Modifier.fillMaxWidth()
+                .heightIn(min = 100.dp),
+            placeholder = { Text(stringResource(R.string.phoneAi_soulHint)) },
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            androidx.compose.material3.Button(onClick = {
+                memory.soul = soul
+                saved = true
+            }) { Text(stringResource(R.string.phoneCommon_save)) }
+            if (saved) {
+                Text(
+                    stringResource(R.string.phoneAi_soulSaved),
+                    color = Palette.muted, fontSize = 12.sp,
+                )
+            }
+        }
+    }
+}
+
+/** The detail half of the expanded two-pane settings. */
+@Composable
+private fun SettingsDetail(
+    page: SettingsPage,
+    model: SettingsViewModel,
+    models: app.concat.editor.models.ModelsState,
+    version: VersionInfo?,
+    onDeleteModel: (ModelInfo) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        when (page) {
+            SettingsPage.Home, SettingsPage.Appearance ->
+                item { AppearanceSection() }
+            SettingsPage.Keys -> item { ThirdPartyKeysSection() }
+            SettingsPage.Agent -> item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SoulSection()
+                    AgentConnectionSection()
+                }
+            }
+            SettingsPage.Updates -> item { UpdateSection() }
+            SettingsPage.Models -> {
+                item { Heading(stringResource(R.string.settings_language)) }
+                item { LanguageRow() }
+                item { Heading(stringResource(R.string.phoneSettings_captionsModels)) }
+                items(models.info.transcribers, key = { "t-${it.id}" }) { info ->
+                    ModelRow(
+                        info, models.downloads[info.id]?.fraction,
+                        onDownload = { model.models.download(info) },
+                        onDelete = { onDeleteModel(info) },
+                    )
+                }
+                item { Heading(stringResource(R.string.phoneSettings_readAloudModels)) }
+                items(models.info.speech, key = { "s-${it.id}" }) { info ->
+                    ModelRow(
+                        info, models.downloads[info.id]?.fraction,
+                        onDownload = { model.models.download(info) },
+                        onDelete = { onDeleteModel(info) },
+                    )
+                }
+            }
+            SettingsPage.About -> item {
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
+                        .background(Palette.surface).padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    About(
+                        stringResource(R.string.phoneSettings_app),
+                        "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                    )
+                    About(
+                        "Engine",
+                        "${version?.concat ?: "?"}, API ${version?.apiVersion ?: "?"}",
+                    )
+                }
+            }
+        }
+        item { Spacer(Modifier.height(24.dp)) }
+    }
 }

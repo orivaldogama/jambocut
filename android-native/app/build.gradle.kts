@@ -101,6 +101,20 @@ dependencies {
     // QR de pareamento na tela do agente: ZXing core é só o codificador
     // (Apache-2.0, sem dependências transitivas); nada de scanner/câmera.
     implementation("com.google.zxing:core:3.5.3")
+    // JVM unit tests (src/test): the provider model lists and the key
+    // flow, pure logic with no Android in it.
+    testImplementation("junit:junit:4.13.2")
+    // The pure-logic tests parse provider JSON; on the JVM the
+    // android.jar org.json is a stub that throws, so the real
+    // library rides along for tests only (the app uses Android's).
+    testImplementation("org.json:json:20240303")
+}
+
+// The unit tests gate the APK: CI builds assembleRelease on every pull
+// request (mobile.yml), so the tests run there with no workflow of
+// their own to keep in step. A red test means no APK leaves the run.
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    dependsOn("testDebugUnitTest")
 }
 
 // The app's words: the same locale files the desktop reads

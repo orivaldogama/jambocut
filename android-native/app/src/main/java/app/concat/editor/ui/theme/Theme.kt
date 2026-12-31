@@ -1,65 +1,150 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // SPDX-FileCopyrightText: 2026 Jareer Abdullah
+// SPDX-FileCopyrightText: 2026 Orivaldo de Holanda Gama
 
 package app.concat.editor.ui.theme
 
+import android.content.Context
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import app.concat.editor.R
 import app.concat.editor.api.ClipKind
+import app.concat.editor.ui.ThemeMode
 
 /*
- * JamboCut's identity on the phone: dark purple dashboard tokens. One
- * accent, purple (#7C3AED), for every primary action, the selection
- * and the playhead; green stays only for agent/status dots.
+ * JamboCut's identity: the terminal design Orivaldo chose (DESIGN_3,
+ * OpenCode's system) with our purple primary (#7C3AED). Everything
+ * monospaced, flat surfaces, hairline rules, 4dp radius on anything
+ * interactive and square containers, ASCII markers instead of
+ * ornament. Light is warm cream (#fdfcfc) on ink (#201d1d); dark is
+ * the same system inverted. Only the video area stays dark in both.
  */
 
-/** Surfaces, text, accent and status: dark.slint's values. */
+/** One palette; [ConcatColors] swaps between the two as a whole. */
+private class PaletteTokens(
+    val page: Color, val launchPanel: Color, val launchRaised: Color,
+    val launchField: Color, val fieldActive: Color, val panel: Color,
+    val raised: Color, val well: Color, val line: Color, val lineStrong: Color,
+    val fg: Color, val fgMuted: Color, val fgDim: Color, val fgHot: Color,
+)
+
+private val LightTokens = PaletteTokens(
+    page = Color(0xFFFDFCFC),
+    launchPanel = Color(0xFFF8F7F7),
+    launchRaised = Color(0xFFF1EEEE),
+    launchField = Color(0xFFF8F7F7),
+    fieldActive = Color(0xFFEDE7F7),
+    panel = Color(0xFFF8F7F7),
+    raised = Color(0xFFF1EEEE),
+    well = Color(0xFFF1EEEE),
+    line = Color(0x1F0F0000),
+    lineStrong = Color(0xFF646262),
+    fg = Color(0xFF201D1D),
+    fgMuted = Color(0xFF424245),
+    fgDim = Color(0xFF646262),
+    fgHot = Color(0xFF0F0000),
+)
+
+private val DarkTokens = PaletteTokens(
+    page = Color(0xFF201D1D),
+    launchPanel = Color(0xFF302C2C),
+    launchRaised = Color(0xFF3A3535),
+    launchField = Color(0xFF302C2C),
+    fieldActive = Color(0xFF453A5C),
+    panel = Color(0xFF282424),
+    raised = Color(0xFF302C2C),
+    well = Color(0xFF171414),
+    line = Color(0x24FDFCFC),
+    lineStrong = Color(0xFF9A9898),
+    fg = Color(0xFFFDFCFC),
+    fgMuted = Color(0xFFC9C4C4),
+    fgDim = Color(0xFF9A9898),
+    fgHot = Color(0xFFFFFFFF),
+)
+
+/**
+ * Surfaces, text, accent and status. The token set is state, so
+ * switching appearance recomposes every screen that reads it.
+ */
 object ConcatColors {
-    val page = Color(0xFF0D0A12)
-    val launchPanel = Color(0xFF17111F)
-    val launchRaised = Color(0xFF21182E)
-    val launchField = Color(0xFF2A2138)
-    val fieldActive = Color(0xFF382C4D)
-    val panel = Color(0xFF1D1529)
-    val raised = Color(0xFF2A2138)
-    val well = Color(0xFF140F1E)
-    val line = Color(0x1AFFFFFF)
-    val lineStrong = Color(0x33FFFFFF)
+    private var tokens by mutableStateOf(DarkTokens)
+    var dark by mutableStateOf(true)
+        private set
 
-    val fg = Color(0xFFF7F2FF)
-    val fgMuted = Color(0xFFC4B5FD)
-    val fgDim = Color(0xFF8B7FA8)
-    val fgHot = Color(0xFFFFFFFF)
+    fun apply(darkTheme: Boolean) {
+        dark = darkTheme
+        tokens = if (darkTheme) DarkTokens else LightTokens
+    }
 
+    val page get() = tokens.page
+    val launchPanel get() = tokens.launchPanel
+    val launchRaised get() = tokens.launchRaised
+    val launchField get() = tokens.launchField
+    val fieldActive get() = tokens.fieldActive
+    val panel get() = tokens.panel
+    val raised get() = tokens.raised
+    val well get() = tokens.well
+    val line get() = tokens.line
+    val lineStrong get() = tokens.lineStrong
+    val fg get() = tokens.fg
+    val fgMuted get() = tokens.fgMuted
+    val fgDim get() = tokens.fgDim
+    val fgHot get() = tokens.fgHot
+
+    /** The purple primary, the same in both themes. */
     val accent = Color(0xFF7C3AED)
     val accentHover = Color(0xFF8B5CF6)
     val accentSoft = Color(0x337C3AED)
-    /** Ink on the accent: text and icons on a purple button. */
     val onAccent = Color(0xFFFFFFFF)
 
+    // Semantic states only (the design's Apple ramp).
     val green = Color(0xFF30D158)
-    val warn = Color(0xFFFFB340)
-    val danger = Color(0xFFFF453A)
+    val warn = Color(0xFFFF9F0A)
+    val danger = Color(0xFFFF3B30)
     val meterLow = Color(0xFF34C759)
     val meterMid = Color(0xFFFFD60A)
     val meterHigh = Color(0xFFFF453A)
+}
+
+/** Appearance choice, persisted; read by the theme, set in Settings. */
+object Appearance {
+    private const val PREFS = "jambocut-appearance"
+    private const val KEY_MODE = "theme-mode"
+
+    var mode by mutableStateOf(ThemeMode.System)
+        private set
+
+    fun load(context: Context) {
+        mode = ThemeMode.byId(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_MODE, null),
+        )
+    }
+
+    fun pick(context: Context, picked: ThemeMode) {
+        mode = picked
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_MODE, picked.id).apply()
+    }
 }
 
 /** A clip kind's colour and the darker well its body sits in. */
@@ -89,29 +174,26 @@ object KindColors {
     }
 }
 
-/** The bundled UI face: Inter, as the desktop ships it. */
-val Inter = FontFamily(
-    Font(R.font.inter_regular, FontWeight.Normal),
-    Font(R.font.inter_regular, FontWeight.Medium),
-    Font(R.font.inter_semibold, FontWeight.SemiBold),
-    Font(R.font.inter_bold, FontWeight.Bold),
-)
+/**
+ * The one face: monospace everywhere. Berkeley Mono is paid, so the
+ * system mono carries the design until a bundled JetBrains Mono is
+ * worth its weight.
+ */
+val Mono = FontFamily.Monospace
 
-/** The type scale. Timecode uses tabular figures so it does not jitter. */
+/** Kept name for the timeline's import; it is the mono face now. */
+val Inter = Mono
+
+/** The type scale, all mono, line height 1.5 as the design asks. */
 object ConcatType {
-    val display = TextStyle(fontFamily = Inter, fontWeight = FontWeight.Bold, fontSize = 28.sp, letterSpacing = (-0.4).sp)
-    val title = TextStyle(fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
-    val heading = TextStyle(fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-    val body = TextStyle(fontFamily = Inter, fontWeight = FontWeight.Normal, fontSize = 14.sp)
-    val label = TextStyle(fontFamily = Inter, fontWeight = FontWeight.Medium, fontSize = 12.sp)
-    val caption = TextStyle(fontFamily = Inter, fontWeight = FontWeight.Medium, fontSize = 11.sp)
-    val badge = TextStyle(fontFamily = Inter, fontWeight = FontWeight.SemiBold, fontSize = 10.sp)
-    val timecode = TextStyle(
-        fontFamily = Inter,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        fontFeatureSettings = "tnum",
-    )
+    val display = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 28.sp, lineHeight = 42.sp)
+    val title = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 24.sp)
+    val heading = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 22.sp)
+    val body = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Normal, fontSize = 14.sp, lineHeight = 21.sp)
+    val label = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Medium, fontSize = 12.sp, lineHeight = 18.sp)
+    val caption = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Normal, fontSize = 11.sp, lineHeight = 16.sp)
+    val badge = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 10.sp, lineHeight = 14.sp)
+    val timecode = TextStyle(fontFamily = Mono, fontWeight = FontWeight.Medium, fontSize = 12.sp)
 }
 
 /** Spacing on a 4dp grid. */
@@ -125,16 +207,16 @@ object Spacing {
     val xxl = 32.dp
 }
 
-/** Corner radii. */
+/** One radius for anything interactive; containers stay square. */
 object Radii {
     val xs = 4.dp
-    val sm = 6.dp
-    val md = 10.dp
-    val lg = 14.dp
-    val xl = 20.dp
+    val sm = 4.dp
+    val md = 4.dp
+    val lg = 4.dp
+    val xl = 4.dp
 }
 
-/** The editor's fixed measurements (MOBILE_DESIGN.md). */
+/** The editor's fixed measurements. */
 object Dimens {
     val topBar = 48.dp
     val transport = 44.dp
@@ -173,32 +255,36 @@ private val typography = Typography().let { base ->
         bodyLarge = ConcatType.body.copy(fontSize = 15.sp),
         bodyMedium = ConcatType.body,
         bodySmall = ConcatType.label,
-        labelLarge = ConcatType.label.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
+        labelLarge = ConcatType.label.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
         labelMedium = ConcatType.label,
         labelSmall = ConcatType.caption,
-        displayLarge = base.displayLarge.copy(fontFamily = Inter),
-        displayMedium = base.displayMedium.copy(fontFamily = Inter),
-        headlineLarge = base.headlineLarge.copy(fontFamily = Inter),
-        headlineMedium = base.headlineMedium.copy(fontFamily = Inter),
+        displayLarge = base.displayLarge.copy(fontFamily = Mono),
+        displayMedium = base.displayMedium.copy(fontFamily = Mono),
+        headlineLarge = base.headlineLarge.copy(fontFamily = Mono),
+        headlineMedium = base.headlineMedium.copy(fontFamily = Mono),
     )
 }
 
 private val shapes = Shapes(
-    extraSmall = RoundedCornerShape(Radii.xs),
-    small = RoundedCornerShape(Radii.sm),
-    medium = RoundedCornerShape(Radii.md),
-    large = RoundedCornerShape(Radii.lg),
-    extraLarge = RoundedCornerShape(Radii.xl),
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(4.dp),
+    medium = RoundedCornerShape(4.dp),
+    large = RoundedCornerShape(4.dp),
+    extraLarge = RoundedCornerShape(4.dp),
 )
 
 @Composable
 fun ConcatTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
+    val context = LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(Unit) { Appearance.load(context) }
+    val dark = Appearance.mode.isDark(isSystemInDarkTheme())
+    ConcatColors.apply(dark)
+    val scheme = if (dark) {
+        darkColorScheme(
             primary = ConcatColors.accent,
             onPrimary = ConcatColors.onAccent,
             primaryContainer = ConcatColors.accentSoft,
-            onPrimaryContainer = ConcatColors.accent,
+            onPrimaryContainer = ConcatColors.fg,
             secondary = ConcatColors.accent,
             onSecondary = ConcatColors.onAccent,
             secondaryContainer = ConcatColors.raised,
@@ -218,9 +304,33 @@ fun ConcatTheme(content: @Composable () -> Unit) {
             outline = ConcatColors.lineStrong,
             outlineVariant = ConcatColors.line,
             error = ConcatColors.danger,
-        ),
-        typography = typography,
-        shapes = shapes,
-        content = content,
-    )
+        )
+    } else {
+        lightColorScheme(
+            primary = ConcatColors.accent,
+            onPrimary = ConcatColors.onAccent,
+            primaryContainer = ConcatColors.accentSoft,
+            onPrimaryContainer = ConcatColors.fg,
+            secondary = ConcatColors.accent,
+            onSecondary = ConcatColors.onAccent,
+            secondaryContainer = ConcatColors.raised,
+            onSecondaryContainer = ConcatColors.fg,
+            tertiary = ConcatColors.accent,
+            background = ConcatColors.page,
+            onBackground = ConcatColors.fg,
+            surface = ConcatColors.launchPanel,
+            onSurface = ConcatColors.fg,
+            surfaceVariant = ConcatColors.raised,
+            onSurfaceVariant = ConcatColors.fgMuted,
+            surfaceContainerLowest = ConcatColors.page,
+            surfaceContainerLow = ConcatColors.launchPanel,
+            surfaceContainer = ConcatColors.panel,
+            surfaceContainerHigh = ConcatColors.launchRaised,
+            surfaceContainerHighest = ConcatColors.raised,
+            outline = ConcatColors.lineStrong,
+            outlineVariant = ConcatColors.line,
+            error = ConcatColors.danger,
+        )
+    }
+    MaterialTheme(colorScheme = scheme, typography = typography, shapes = shapes, content = content)
 }

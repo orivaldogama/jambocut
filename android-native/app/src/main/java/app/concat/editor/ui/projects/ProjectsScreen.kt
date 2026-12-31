@@ -30,6 +30,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -105,6 +108,7 @@ data class ProjectsUi(
 /** The aspect choices for a new project, as frame sizes. */
 enum class Aspect(val label: String, val width: Int, val height: Int) {
     Portrait("9:16", 1080, 1920),
+    Feed("4:5", 1080, 1350),
     Landscape("16:9", 1920, 1080),
     Square("1:1", 1080, 1080),
 }
@@ -251,9 +255,10 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
     fun dismissMessage() = _ui.update { it.copy(message = null) }
 }
 
-/** Two project cards beside each other on a phone held upright, more as the window is wider. */
+/** Two project cards on a phone, three or four on a tablet, more beyond. */
 @Composable
-private fun tileColumns() = (LocalConfiguration.current.screenWidthDp / 200).coerceAtLeast(2)
+private fun tileColumns() =
+    app.concat.editor.ui.projectColumns(LocalConfiguration.current.screenWidthDp)
 
 /**
  * Home: a big New project card, quick actions, and the projects as a grid
@@ -276,10 +281,19 @@ fun ProjectsScreen(
     LaunchedEffect(Unit) { model.reload() }
     val shown = ui.projects.filter { query.isBlank() || it.info.name.contains(query.trim(), ignoreCase = true) }
 
+    val windowDp = LocalConfiguration.current.screenWidthDp
+    val contentCap = app.concat.editor.ui.contentMaxWidthDp(
+        app.concat.editor.ui.windowClass(windowDp),
+    )
+    val sidePadding = if (windowDp > contentCap) {
+        ((windowDp - contentCap) / 2).dp
+    } else {
+        Spacing.lg
+    }
     LazyVerticalGrid(
         columns = GridCells.Fixed(tileColumns()),
         modifier = Modifier.fillMaxSize().background(ConcatColors.page).safeDrawingPadding(),
-        contentPadding = PaddingValues(horizontal = Spacing.lg, vertical = Spacing.md),
+        contentPadding = PaddingValues(horizontal = sidePadding, vertical = Spacing.md),
         horizontalArrangement = Arrangement.spacedBy(Spacing.md),
         verticalArrangement = Arrangement.spacedBy(Spacing.md),
     ) {
@@ -538,23 +552,97 @@ private fun NewProjectDialog(onDismiss: () -> Unit, onCreate: (String, Aspect) -
     val initial = stringResource(R.string.phoneProjects_defaultName, SimpleDateFormat("MMM d HH.mm", Locale.getDefault()).format(Date()))
     val untitled = stringResource(R.string.phoneProjects_untitled)
     var name by remember { mutableStateOf(initial) }
-    var aspect by remember { mutableStateOf(Aspect.Portrait) }
+    var format by remember { mutableStateOf(app.concat.editor.agent.ProjectFormats.all.first()) }
+    val columns = app.concat.editor.ui.formatGridColumns(
+        app.concat.editor.ui.windowClass(LocalConfiguration.current.screenWidthDp),
+    )
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = ConcatColors.launchRaised,
+        modifier = Modifier.widthIn(max = 560.dp),
         title = { Text(stringResource(R.string.start_newProject), style = ConcatType.title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(Spacing.md)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, singleLine = true, label = { Text(stringResource(R.string.common_name)) })
-                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                    for (option in Aspect.entries) {
-                        ChoiceChip(option.label, selected = aspect == option, onClick = { aspect = option })
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it }, singleLine = true,
+                    label = { Text(stringResource(R.string.common_name)) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    stringResource(R.string.phoneProjects_format),
+                    style = ConcatType.label, color = ConcatColors.fgMuted,
+                )
+                // The format is born with the project: social presets
+                // with resolution and safe-area note, one column on a
+                // phone, two when the window has room.
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+                ) {
+                    items(app.concat.editor.agent.ProjectFormats.all, key = { it.id }) { option ->
+                        val preset = app.concat.editor.agent.SocialPresets.all
+                            .firstOrNull { it.id == option.id }
+                        val picked = format.id == option.id
+                        Column(
+                            Modifier.clip(RoundedCornerShape(4.dp))
+                                .background(
+                                    if (picked) ConcatColors.accentSoft
+                                    else ConcatColors.launchPanel,
+                                )
+                                .border(
+                                    1.dp,
+                                    if (picked) ConcatColors.accent else ConcatColors.line,
+                                    RoundedCornerShape(4.dp),
+                                )
+                                .clickable { format = option }
+                                .padding(Spacing.md),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    if (picked) "[x]" else "[ ]",
+                                    style = ConcatType.label, color = ConcatColors.accent,
+                                )
+                                Spacer(Modifier.width(Spacing.sm))
+                                Text(
+                                    if (preset != null) {
+                                        stringResource(preset.labelRes)
+                                    } else {
+                                        stringResource(R.string.phoneAgent_presetYoutube)
+                                    },
+                                    style = ConcatType.body, color = ConcatColors.fg,
+                                )
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    option.aspectLabel, style = ConcatType.badge,
+                                    color = ConcatColors.accent,
+                                )
+                            }
+                            Text(
+                                "${option.width}×${option.height} · ${option.fps} fps",
+                                style = ConcatType.caption, color = ConcatColors.fgDim,
+                            )
+                            if (preset != null) {
+                                Text(
+                                    stringResource(preset.safeAreaRes),
+                                    style = ConcatType.caption, color = ConcatColors.fgMuted,
+                                )
+                            }
+                        }
                     }
                 }
-                Text("30 fps", style = ConcatType.caption, color = ConcatColors.fgDim)
             }
         },
-        confirmButton = { TextButton(onClick = { onCreate(name.ifBlank { untitled }, aspect) }) { Text(stringResource(R.string.start_create)) } },
+        confirmButton = {
+            TextButton(onClick = {
+                val aspect = Aspect.entries.first {
+                    it.width == format.width && it.height == format.height
+                }
+                onCreate(name.ifBlank { untitled }, aspect)
+            }) { Text(stringResource(R.string.start_create)) }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
     )
 }
