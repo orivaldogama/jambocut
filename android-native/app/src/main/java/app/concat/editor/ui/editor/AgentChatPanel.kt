@@ -82,7 +82,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** One entry in the chat: a bubble, a tool card, or a note. */
-private sealed interface ChatLine {
+sealed interface ChatLine {
     data class User(val text: String) : ChatLine
     data class Agent(val text: String, val streaming: Boolean = false) : ChatLine
     data class Tool(

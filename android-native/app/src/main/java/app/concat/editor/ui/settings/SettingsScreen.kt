@@ -12,6 +12,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -56,6 +57,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.concat.editor.BuildConfig
 import app.concat.editor.R
+import app.concat.editor.ui.ThemeMode
+import app.concat.editor.ui.theme.Appearance
 import app.concat.editor.agent.AiProvider
 import app.concat.editor.agent.ProviderStore
 import app.concat.editor.api.ModelInfo
@@ -315,10 +318,10 @@ private fun CategoryList(onOpen: (SettingsPage) -> Unit) {
             icon = ConcatIcons.Eye,
             title = stringResource(R.string.phoneSettings_appearance),
             subtitle = stringResource(
-                when (app.concat.editor.ui.theme.Appearance.mode) {
-                    app.concat.editor.ui.ThemeMode.System -> R.string.phoneSettings_themeSystem
-                    app.concat.editor.ui.ThemeMode.Light -> R.string.phoneSettings_themeLight
-                    app.concat.editor.ui.ThemeMode.Dark -> R.string.phoneSettings_themeDark
+                when (Appearance.mode) {
+                    ThemeMode.System -> R.string.phoneSettings_themeSystem
+                    ThemeMode.Light -> R.string.phoneSettings_themeLight
+                    ThemeMode.Dark -> R.string.phoneSettings_themeDark
                 },
             ),
         ) { onOpen(SettingsPage.Appearance) }
@@ -498,7 +501,7 @@ private fun AppearanceSection() {
             stringResource(R.string.phoneSettings_appearanceNote),
             color = Palette.muted, fontSize = 12.sp,
         )
-        for (option in app.concat.editor.ui.ThemeMode.entries) {
+        for (option in ThemeMode.entries) {
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
                     .background(Palette.surface)
@@ -515,9 +518,9 @@ private fun AppearanceSection() {
                 )
                 Icon(
                     when (option) {
-                        app.concat.editor.ui.ThemeMode.System -> ConcatIcons.Eye
-                        app.concat.editor.ui.ThemeMode.Light -> ConcatIcons.Sun
-                        app.concat.editor.ui.ThemeMode.Dark -> ConcatIcons.Moon
+                        ThemeMode.System -> ConcatIcons.Eye
+                        ThemeMode.Light -> ConcatIcons.Sun
+                        ThemeMode.Dark -> ConcatIcons.Moon
                     },
                     contentDescription = null, tint = Palette.accent,
                     modifier = Modifier.size(20.dp),
@@ -525,11 +528,11 @@ private fun AppearanceSection() {
                 Text(
                     stringResource(
                         when (option) {
-                            app.concat.editor.ui.ThemeMode.System ->
+                            ThemeMode.System ->
                                 R.string.phoneSettings_themeSystem
-                            app.concat.editor.ui.ThemeMode.Light ->
+                            ThemeMode.Light ->
                                 R.string.phoneSettings_themeLight
-                            app.concat.editor.ui.ThemeMode.Dark ->
+                            ThemeMode.Dark ->
                                 R.string.phoneSettings_themeDark
                         },
                     ),
@@ -572,7 +575,7 @@ private fun SoulSection() {
                 saved = false
             },
             modifier = Modifier.fillMaxWidth()
-                .androidx.compose.foundation.layout.heightIn(min = 100.dp),
+                .heightIn(min = 100.dp),
             placeholder = { Text(stringResource(R.string.phoneAi_soulHint)) },
         )
         Row(
