@@ -184,9 +184,8 @@ fn call_with(api: &Mutex<Api>, request: &str) -> String {
     // A panic while the lock was held poisons it; recover the API
     // instead of refusing every request until the app restarts.
     let mut api = api.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        api.dispatch(request)
-    }));
+    let dispatched =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api.dispatch(request)));
     let response = match dispatched {
         Ok(response) => response,
         Err(_) => {

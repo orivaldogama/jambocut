@@ -248,9 +248,8 @@ impl Backend for Shared {
             .api
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            api.dispatch(request)
-        }));
+        let dispatched =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api.dispatch(request)));
         let response = match dispatched {
             Ok(response) => response,
             Err(_) => {
