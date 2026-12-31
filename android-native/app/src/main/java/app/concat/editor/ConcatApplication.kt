@@ -32,6 +32,9 @@ class ConcatApplication : Application() {
 
     val api: ConcatApi by lazy { ConcatApi(engine.getOrThrow()) }
 
+    /** The engine itself, for the in-app agent's tool catalogue (Fase 2). */
+    val engineBridge: EngineBridge get() = engine.getOrThrow()
+
     /** Remote control (MCP over HTTP), off until Settings turns it on. */
     val mcp: McpServer by lazy { McpServer(this, engine.getOrThrow()) }
     val exports: ExportManager by lazy { ExportManager(this, api, scope) }
