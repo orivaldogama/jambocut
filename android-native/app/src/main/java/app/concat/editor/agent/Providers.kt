@@ -20,12 +20,13 @@ import org.json.JSONObject
 
 /**
  * JamboCut's in-app agent providers (Fase 2): the user's own API key
- * (BYOK) for Grok/xAI, OpenAI, OpenRouter or Gemini. All four speak the
- * OpenAI chat-completions shape - Gemini through its OpenAI-compatible
- * endpoint - so one small client serves them all, with per-provider
- * notes where they differ. A consumer subscription (ChatGPT, SuperGrok,
- * Gemini Advanced) is not API credit; the key is what counts, and the
- * settings screen says so.
+ * (BYOK) for Grok/xAI, OpenAI, OpenRouter, Gemini or NVIDIA. All five
+ * speak the OpenAI chat-completions shape - Gemini and NVIDIA through
+ * their OpenAI-compatible endpoints - so one small client serves them
+ * all, with per-provider notes where they differ. A consumer
+ * subscription (ChatGPT, SuperGrok, Gemini Advanced) or a plain NVIDIA
+ * account is not API credit; the key is what counts, and the settings
+ * screen says so.
  *
  * Keys never sit in plain text: each is AES-GCM encrypted with a key
  * that lives in the Android Keystore and never leaves it. Only the
@@ -67,6 +68,16 @@ enum class AiProvider(
         "gemini-2.5-flash",
         listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"),
         "aistudio.google.com/apikey",
+    ),
+    Nvidia(
+        "nvidia", "NVIDIA", "https://integrate.api.nvidia.com/v1",
+        "meta/llama-3.3-70b-instruct",
+        listOf(
+            "meta/llama-3.3-70b-instruct",
+            "nvidia/llama-3.3-nemotron-super-49b-v1.5",
+            "openai/gpt-oss-120b", "meta/llama-3.1-70b-instruct",
+        ),
+        "build.nvidia.com",
     ),
     ;
 
@@ -195,9 +206,10 @@ class ChatClient {
             body.put("tools", tools)
             body.put("tool_choice", "auto")
         }
-        // Gemini's compatible endpoint rejects unknown fields; the rest
-        // report usage in the stream only when asked.
-        if (provider != AiProvider.Gemini) {
+        // Gemini's compatible endpoint rejects unknown fields and
+        // NVIDIA's does not promise this one; the rest report usage in
+        // the stream only when asked.
+        if (provider != AiProvider.Gemini && provider != AiProvider.Nvidia) {
             body.put("stream_options", JSONObject().put("include_usage", true))
         }
         val conn = open(provider, apiKey, "/chat/completions")
@@ -243,8 +255,13 @@ class ChatClient {
         val text = runCatching {
             conn.errorStream?.bufferedReader()?.readText().orEmpty()
         }.getOrDefault("")
+        // OpenAI-shaped errors carry error.message; NVIDIA sometimes
+        // answers with a bare detail/title instead.
         val detail = runCatching {
-            JSONObject(text).optJSONObject("error")?.optString("message").orEmpty()
+            val json = JSONObject(text)
+            json.optJSONObject("error")?.optString("message").orEmpty()
+                .ifEmpty { json.optString("detail") }
+                .ifEmpty { json.optString("title") }
         }.getOrDefault("")
         return ProviderException("${provider.label} ${conn.responseCode}: $detail".trim())
     }
