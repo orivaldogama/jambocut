@@ -117,6 +117,23 @@ class ProviderStore(context: Context) {
         prefs.edit().remove("key.${provider.id}").apply()
     }
 
+    // The Pixabay key for the Assets panel: same encrypted store, its
+    // own slot. Never logged or shown, like the providers' keys.
+    fun hasPixabayKey(): Boolean = prefs.contains(KEY_PIXABAY)
+
+    fun pixabayKey(): String? {
+        val stored = prefs.getString(KEY_PIXABAY, null) ?: return null
+        return runCatching { decrypt(stored) }.getOrNull()
+    }
+
+    fun setPixabayKey(key: String) {
+        prefs.edit().putString(KEY_PIXABAY, encrypt(key.trim())).apply()
+    }
+
+    fun removePixabayKey() {
+        prefs.edit().remove(KEY_PIXABAY).apply()
+    }
+
     private fun keystoreKey(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
@@ -155,6 +172,7 @@ class ProviderStore(context: Context) {
     private companion object {
         const val PREFS = "jambocut-providers"
         const val KEY_PROVIDER = "provider"
+        const val KEY_PIXABAY = "key.pixabay"
         const val ALIAS = "jambocut-provider-keys"
     }
 }
