@@ -334,7 +334,6 @@ mod tests {
         assert!(reply.get("result").is_some(), "{reply}");
     }
 
-
     #[test]
     fn a_poisoned_lock_does_not_stop_the_api_for_good() {
         let (api, _dir) = api();
