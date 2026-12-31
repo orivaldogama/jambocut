@@ -6,6 +6,7 @@ package app.concat.editor.ui.editor
 import android.app.Application
 import app.concat.editor.R
 import androidx.compose.ui.res.stringResource
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -195,10 +196,9 @@ fun SpeechSheet(speech: SpeechViewModel, editor: EditorViewModel, onDismiss: () 
             Slider(value = ui.speed, onValueChange = speech::setSpeed, valueRange = 0.5f..2f, steps = 5)
             if (ui.running) {
                 JobProgress(ui.stage, ui.fraction)
-                OutlinedButton(onClick = speech::cancel, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.common_cancel)) }
+                OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = speech::cancel, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.common_cancel)) }
             } else {
-                Button(
-                    onClick = { speech.speak(editor, onDismiss) },
+                Button(shape = RoundedCornerShape(4.dp), onClick = { speech.speak(editor, onDismiss) },
                     enabled = ui.text.isNotBlank() && model?.downloaded == true,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(stringResource(R.string.phoneSpeech_speak)) }

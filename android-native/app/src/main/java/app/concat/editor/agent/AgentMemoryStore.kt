@@ -18,7 +18,7 @@ class AgentMemoryStore(context: Context, private val projectPath: String?) {
 
     var soul: String
         get() = prefs.getString(KEY_SOUL, "") ?: ""
-        set(value) = prefs.edit().putString(KEY_SOUL, value).apply()
+        set(value) { prefs.edit().putString(KEY_SOUL, value).commit() }
 
     private fun file(name: String): File? = projectPath?.let { File(it, name) }
 
@@ -29,7 +29,17 @@ class AgentMemoryStore(context: Context, private val projectPath: String?) {
     fun saveProjectMemory(text: String) {
         val target = file(PROJECT_MEMORY_FILE) ?: return
         runCatching {
-            if (text.isBlank()) target.delete() else target.writeText(text)
+            if (text.isBlank()) target.delete() else writeAtomically(target, text)
+        }
+    }
+
+    /** Temp file + rename, so a kill mid-write never corrupts. */
+    private fun writeAtomically(target: File, text: String) {
+        val temp = File(target.parentFile, target.name + ".tmp")
+        temp.writeText(text)
+        if (!temp.renameTo(target)) {
+            target.writeText(text)
+            temp.delete()
         }
     }
 
@@ -41,7 +51,7 @@ class AgentMemoryStore(context: Context, private val projectPath: String?) {
 
     fun saveHistory(entries: List<ChatEntry>) {
         val target = file(CHAT_HISTORY_FILE) ?: return
-        runCatching { target.writeText(encodeChatHistory(entries)) }
+        runCatching { if (entries.isEmpty()) target.delete() else writeAtomically(target, encodeChatHistory(entries)) }
     }
 
     fun clearHistory() {

@@ -208,8 +208,7 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                 SettingsPage.About -> {
                     item {
                         Column(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
-                                .background(Palette.surface).padding(12.dp),
+                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             About(
@@ -245,8 +244,7 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
                     item {
                         val context = LocalContext.current
                         var noLog by remember { mutableStateOf(false) }
-                        OutlinedButton(
-                            onClick = { noLog = !shareLatestLog(context) },
+                        OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { noLog = !shareLatestLog(context) },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(stringResource(R.string.phoneSettings_shareLog))
@@ -367,23 +365,21 @@ private fun CategoryRow(
     subtitle: String,
     onClick: () -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(Palette.surface)
-            .clickable(onClick = onClick).padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)).background(Palette.raised),
-            contentAlignment = Alignment.Center,
+    Column {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onClick)
+                .padding(vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Icon(icon, contentDescription = null, tint = Palette.accent, modifier = Modifier.size(20.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, color = Palette.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(subtitle, color = Palette.muted, fontSize = 12.sp)
+            }
+            Text(">", color = Palette.muted, fontSize = 14.sp)
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, color = Palette.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = Palette.muted, fontSize = 12.sp)
-        }
-        Icon(ConcatIcons.ChevronRight, contentDescription = null, tint = Palette.muted)
+        Box(Modifier.fillMaxWidth().height(1.dp).background(app.concat.editor.ui.theme.ConcatColors.line))
     }
 }
 
@@ -398,8 +394,7 @@ private fun LanguageRow() {
     val picked = AppLanguage.picked(context)
     val shown = picked?.let { tag -> tags.indexOfFirst { it.equals(tag, ignoreCase = true) }.takeIf { it >= 0 }?.let { names[it] } } ?: phone
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(Palette.surface)
-            .clickable { choosing = true }.padding(12.dp),
+        Modifier.fillMaxWidth().clickable { choosing = true }.padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(shown, color = Palette.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
@@ -449,7 +444,7 @@ private fun About(label: String, value: String) {
 
 @Composable
 private fun ModelRow(info: ModelInfo, progress: Float?, onDownload: () -> Unit, onDelete: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(Palette.surface).padding(12.dp)) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(info.label, color = Palette.text, fontWeight = FontWeight.Medium)
@@ -457,9 +452,9 @@ private fun ModelRow(info: ModelInfo, progress: Float?, onDownload: () -> Unit, 
             }
             when {
                 progress != null -> Text("${(progress * 100).toInt()}%", color = Palette.accent, fontSize = 12.sp)
-                info.downloaded && info.sizeBytes > 0 -> OutlinedButton(onClick = onDelete) { Text(stringResource(R.string.common_delete)) }
+                info.downloaded && info.sizeBytes > 0 -> OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = onDelete) { Text(stringResource(R.string.common_delete)) }
                 info.downloaded -> Text(stringResource(R.string.phoneSettings_ready), color = Palette.muted, fontSize = 12.sp)
-                else -> OutlinedButton(onClick = onDownload) { Text(stringResource(R.string.settings_download)) }
+                else -> OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = onDownload) { Text(stringResource(R.string.settings_download)) }
             }
         }
         if (progress != null) {
@@ -497,14 +492,9 @@ private fun AppearanceSection() {
     val context = LocalContext.current
     val mode = app.concat.editor.ui.theme.Appearance.mode
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            stringResource(R.string.phoneSettings_appearanceNote),
-            color = Palette.muted, fontSize = 12.sp,
-        )
         for (option in ThemeMode.entries) {
             Row(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
-                    .background(Palette.surface)
+                Modifier.fillMaxWidth()
                     .clickable {
                         app.concat.editor.ui.theme.Appearance.pick(context, option)
                     }
@@ -555,19 +545,29 @@ private fun SoulSection() {
     }
     var soul by remember { mutableStateOf(memory.soul) }
     var saved by remember { mutableStateOf(false) }
+    var open by remember { mutableStateOf(false) }
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
-            .background(Palette.surface).padding(12.dp),
+        Modifier.fillMaxWidth().padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            stringResource(R.string.phoneAi_soul),
-            color = Palette.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-        )
-        Text(
-            stringResource(R.string.phoneAi_soulNote),
-            color = Palette.muted, fontSize = 12.sp,
-        )
+        Row(
+            Modifier.fillMaxWidth().clickable { open = !open }.padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(if (open) "[-]" else "[+]", color = Palette.accent, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                stringResource(R.string.phoneAi_soul),
+                color = Palette.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                if (soul.isBlank()) stringResource(R.string.phoneAi_soulEmpty)
+                else stringResource(R.string.phoneAi_soulSet),
+                color = Palette.muted, fontSize = 12.sp,
+            )
+        }
+        if (!open) return@Column
         androidx.compose.material3.OutlinedTextField(
             value = soul,
             onValueChange = {
@@ -582,7 +582,7 @@ private fun SoulSection() {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            androidx.compose.material3.Button(onClick = {
+            androidx.compose.material3.Button(shape = RoundedCornerShape(4.dp), onClick = {
                 memory.soul = soul
                 saved = true
             }) { Text(stringResource(R.string.phoneCommon_save)) }

@@ -7,11 +7,12 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -110,7 +111,6 @@ private fun KeysList(refresh: Int, onOpen: (KeysPage) -> Unit) {
     val active = store.provider
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(stringResource(R.string.phoneAi_byokNote), color = Palette.muted, fontSize = 12.sp)
         Heading(stringResource(R.string.phoneAi_heading))
         for (provider in AiProvider.entries) {
             val hasKey = store.hasKey(provider)
@@ -149,8 +149,7 @@ private fun KeysList(refresh: Int, onOpen: (KeysPage) -> Unit) {
         } else {
             pairedClients.forEach { client ->
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
-                        .background(Palette.surface).padding(horizontal = 12.dp, vertical = 8.dp),
+                    Modifier.fillMaxWidth().padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f)) {
@@ -166,45 +165,42 @@ private fun KeysList(refresh: Int, onOpen: (KeysPage) -> Unit) {
                 }
             }
         }
-        Text(
-            stringResource(R.string.phoneAgent_pairingNote),
-            color = Palette.muted, fontSize = 12.sp,
-        )
     }
 }
 
 @Composable
 private fun KeyRow(title: String, subtitle: String, badge: String?, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(Palette.surface)
-            .clickable(onClick = onClick).padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, color = Palette.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-                badge?.let {
-                    Spacer(Modifier.size(8.dp))
-                    Text(
-                        it,
-                        color = Palette.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clip(RoundedCornerShape(4.dp))
-                            .background(Palette.raised)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
-                    )
+    Column {
+        Row(
+            Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(title, color = Palette.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    badge?.let {
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            it, color = Palette.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clip(RoundedCornerShape(4.dp))
+                                .background(Palette.raised)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
                 }
+                Text(subtitle, color = Palette.muted, fontSize = 12.sp)
             }
-            Text(subtitle, color = Palette.muted, fontSize = 12.sp)
+            Text(">", color = Palette.muted, fontSize = 14.sp)
         }
-        Icon(ConcatIcons.ChevronRight, contentDescription = null, tint = Palette.muted)
+        Box(Modifier.fillMaxWidth().height(1.dp).background(app.concat.editor.ui.theme.ConcatColors.line))
     }
 }
 
 @Composable
 private fun Heading(text: String) = Text(
-    text,
-    color = Palette.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-    modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
+    "[+] " + text.uppercase(),
+    color = Palette.text, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+    modifier = Modifier.padding(top = 16.dp, bottom = 2.dp),
 )
 
 /** One provider's page: paste -> validate -> choose a model -> saved. */
@@ -371,7 +367,7 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
                         color = Palette.text, fontSize = 14.sp,
                         modifier = Modifier.weight(1f),
                     )
-                    OutlinedButton(onClick = {
+                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = {
                         client.cancel()
                         job?.cancel()
                         dispatch(KeyFlowEvent.CancelValidation)
@@ -462,8 +458,7 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
                     )
                 }
                 if (store.provider != provider) {
-                    Button(
-                        onClick = {
+                    Button(shape = RoundedCornerShape(4.dp), onClick = {
                             store.provider = provider
                             tick++ // the badge moves to this provider
                         },
@@ -485,7 +480,7 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
                     onChoose = { choose(it, manual = false) },
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = {
+                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = {
                         justSaved = false
                         testStatus = null
                         dispatch(KeyFlowEvent.FetchModels)

@@ -98,7 +98,7 @@ fun ModelPicker(
                             color = Palette.accent,
                             fontSize = 12.sp,
                         )
-                        !model.downloaded -> OutlinedButton(onClick = { onDownload(model) }) { Text(stringResource(R.string.settings_download)) }
+                        !model.downloaded -> OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { onDownload(model) }) { Text(stringResource(R.string.settings_download)) }
                         picked -> app.concat.editor.ui.components.ConcatIcon(app.concat.editor.ui.icons.ConcatIcons.Check, tint = Palette.accent, size = 20.dp)
                     }
                 }

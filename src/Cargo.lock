@@ -1401,6 +1401,7 @@ dependencies = [
  "concat-doc",
  "concat-export",
  "concat-host",
+ "concat-mcp",
  "concat-media",
  "concat-render",
  "concat-speech",

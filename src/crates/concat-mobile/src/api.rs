@@ -181,12 +181,20 @@ fn call_with(api: &Mutex<Api>, request: &str) -> String {
             )));
         }
     };
-    let Ok(mut api) = api.lock() else {
-        return refused(ApiError::failed(
-            "the editor's API stopped after an earlier failure; restart the app",
-        ));
+    // A panic while the lock was held poisons it; recover the API
+    // instead of refusing every request until the app restarts.
+    let mut api = api.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let dispatched =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api.dispatch(request)));
+    let response = match dispatched {
+        Ok(response) => response,
+        Err(_) => {
+            return refused(ApiError::failed(
+                "the editor hit an internal failure on that request; the app is still usable",
+            ));
+        }
     };
-    match api.dispatch(request) {
+    match response {
         Response::Result(Reply::View(view)) => {
             let session = path.as_deref().and_then(|path| api.open_session(path).ok());
             // A request that names no folder (`project.create`) has its
@@ -321,6 +329,21 @@ mod tests {
     #[test]
     fn a_request_gets_its_reply_as_json() {
         let (api, _dir) = api();
+        let reply: serde_json::Value =
+            serde_json::from_str(&call_with(&api, r#"{"method":"version"}"#)).expect("JSON");
+        assert!(reply.get("result").is_some(), "{reply}");
+    }
+
+    #[test]
+    fn a_poisoned_lock_does_not_stop_the_api_for_good() {
+        let (api, _dir) = api();
+        // A panic while the lock is held poisons it; the app must keep
+        // answering instead of refusing every request until restart.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = api.lock().expect("lock");
+            panic!("boom while holding the API lock");
+        }));
+        assert!(api.is_poisoned());
         let reply: serde_json::Value =
             serde_json::from_str(&call_with(&api, r#"{"method":"version"}"#)).expect("JSON");
         assert!(reply.get("result").is_some(), "{reply}");

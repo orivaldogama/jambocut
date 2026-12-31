@@ -370,12 +370,10 @@ fun AgentFab(controller: AgentChatController, modifier: Modifier = Modifier) {
                 }
                 controller.approval?.let {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { controller.decide(true) },
+                        Button(shape = RoundedCornerShape(4.dp), onClick = { controller.decide(true) },
                             modifier = Modifier.weight(1f),
                         ) { Text(stringResource(R.string.phoneAgent_allow)) }
-                        OutlinedButton(
-                            onClick = { controller.decide(false) },
+                        OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { controller.decide(false) },
                             modifier = Modifier.weight(1f),
                         ) { Text(stringResource(R.string.phoneAgent_deny)) }
                     }
@@ -483,7 +481,7 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
                 },
             )
             .clip(RoundedCornerShape(4.dp))
-            .background(Palette.surface)
+            .background(ConcatColors.page)
             .border(1.dp, ConcatColors.lineStrong, RoundedCornerShape(4.dp))
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -493,10 +491,6 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
                 Text(
                     stringResource(R.string.phoneAi_chatTitle),
                     color = Palette.text, fontSize = 15.sp, fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    "${controller.provider.label} · ${controller.store.model(controller.provider)}",
-                    color = Palette.muted, fontSize = 12.sp,
                 )
             }
             Box {
@@ -586,7 +580,7 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
         controller.approval?.let { (summary, _) ->
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
-                    .background(Palette.raised).padding(12.dp),
+                    .border(1.dp, ConcatColors.warn, RoundedCornerShape(4.dp)).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -604,17 +598,11 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
                     stringResource(R.string.phoneAi_approveQuestion, summary),
                     color = Palette.text, fontSize = 13.sp,
                 )
-                Text(
-                    stringResource(R.string.phoneAi_approveNote),
-                    color = Palette.muted, fontSize = 12.sp,
-                )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { controller.decide(true) },
+                    Button(shape = RoundedCornerShape(4.dp), onClick = { controller.decide(true) },
                         modifier = Modifier.weight(1f),
                     ) { Text(stringResource(R.string.phoneAgent_allow)) }
-                    OutlinedButton(
-                        onClick = { controller.decide(false) },
+                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { controller.decide(false) },
                         modifier = Modifier.weight(1f),
                     ) { Text(stringResource(R.string.phoneAgent_deny)) }
                 }
@@ -622,8 +610,7 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
         }
 
         if (controller.canRetry && !controller.busy) {
-            OutlinedButton(
-                onClick = { controller.retry() },
+            OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { controller.retry() },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(stringResource(R.string.phoneAi_retry)) }
         }
@@ -642,13 +629,12 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
                 maxLines = 4,
             )
             if (controller.busy) {
-                Button(onClick = { controller.stop() }) {
+                Button(shape = RoundedCornerShape(4.dp), onClick = { controller.stop() }) {
                     Icon(
                         ConcatIcons.Stop, contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
-                    Spacer(Modifier.size(4.dp))
-                    Text(stringResource(R.string.phoneAi_stop))
+
                 }
             } else {
                 Button(
@@ -658,7 +644,7 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
                         draft = ""
                         controller.send(text)
                     },
-                ) { Text(stringResource(R.string.phoneAi_send)) }
+                ) { Icon(ConcatIcons.ArrowUpRight, contentDescription = stringResource(R.string.phoneAi_send), modifier = Modifier.size(18.dp)) }
             }
         }
     }
@@ -670,10 +656,6 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
             title = { Text(stringResource(R.string.phoneAi_projectMemory)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        stringResource(R.string.phoneAi_projectMemoryNote),
-                        color = Palette.muted, fontSize = 12.sp,
-                    )
                     OutlinedTextField(
                         value = memoryText,
                         onValueChange = { memoryText = it },
@@ -859,7 +841,7 @@ private fun EmptyChat(noKey: Boolean, onExample: (String) -> Unit) {
                     "[>] $text",
                     color = Palette.accent, fontSize = 13.sp,
                     modifier = Modifier.clip(RoundedCornerShape(4.dp))
-                        .background(Palette.surface)
+                        .background(ConcatColors.page)
                         .clickable { onExample(text) }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                 )

@@ -70,8 +70,20 @@ class AgentChat(
 
     /** Forgets the conversation; the project memory stays. */
     fun clearHistory() {
+        cancel()
         while (history.length() > 1) history.remove(history.length() - 1)
+        refreshSystemPrompt()
         memory?.clearHistory()
+    }
+
+    /** Soul and MEMORIA.md are re-read every turn, as promised. */
+    private fun refreshSystemPrompt() {
+        val prompt = assembleSystemPrompt(SYSTEM, memory?.soul, memory?.projectMemory())
+        if (history.length() == 0) {
+            history.put(JSONObject().put("role", "system").put("content", prompt))
+        } else {
+            history.put(0, JSONObject().put("role", "system").put("content", prompt))
+        }
     }
 
     /** Stops the generation and any tool wait; the editor keeps what ran. */
@@ -97,6 +109,7 @@ class AgentChat(
             listener.onDone()
             return
         }
+        refreshSystemPrompt()
         history.put(JSONObject().put("role", "user").put("content", text))
         try {
             coroutineScope {
