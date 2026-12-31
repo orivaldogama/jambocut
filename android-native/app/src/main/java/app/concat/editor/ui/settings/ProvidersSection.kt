@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -41,11 +43,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * JamboCut's AI providers (Fase 2): pick Grok, OpenAI, OpenRouter or
- * Gemini, paste your own API key (BYOK, encrypted with the Android
+ * JamboCut's AI providers (Fase 2): pick Grok, OpenAI, OpenRouter,
+ * Gemini or NVIDIA, paste your own API key (BYOK, encrypted with the Android
  * Keystore), choose the model and test the key with one small call.
  * A consumer subscription is not API credit; the note says so.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProvidersSection() {
     val context = LocalContext.current
@@ -102,8 +105,9 @@ fun ProvidersSection() {
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (suggested in provider.models.take(3)) {
+        // Model ids can be long (NVIDIA's especially): wrap, don't squeeze.
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            for (suggested in provider.models) {
                 TextButton(onClick = {
                     model = suggested
                     store.setModel(provider, suggested)

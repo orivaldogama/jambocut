@@ -573,7 +573,7 @@
   "phoneAgent.unnamedAgent": "Agente sem nome",
   "phoneAi.approveQuestion": "Permitir que o agente execute {0}?",
   "phoneAi.askPlaceholder": "Peça uma edição…",
-  "phoneAi.byokNote": "Use sua própria chave de API. Assinatura do ChatGPT, SuperGrok ou Gemini não é crédito de API: a chave é cobrada pelo provedor. A chave fica neste celular, criptografada.",
+  "phoneAi.byokNote": "Use sua própria chave de API. Assinatura do ChatGPT, SuperGrok ou Gemini, ou só ter conta na NVIDIA, não é crédito de API: a chave é cobrada pelo provedor. A chave fica neste celular, criptografada.",
   "phoneAi.cancelled": "Parado.",
   "phoneAi.chatTitle": "Agente de IA",
   "phoneAi.close": "Fechar",

@@ -513,7 +513,7 @@
   "phone.canvas": "Tela",
   "phoneAi.approveQuestion": "Allow the agent to run {0}?",
   "phoneAi.askPlaceholder": "Ask for an edit…",
-  "phoneAi.byokNote": "Use your own API key. A ChatGPT, SuperGrok or Gemini subscription is not API credit: the key is billed by the provider. The key stays on this phone, encrypted.",
+  "phoneAi.byokNote": "Use your own API key. A ChatGPT, SuperGrok or Gemini subscription, or a plain NVIDIA account, is not API credit: the key is billed by the provider. The key stays on this phone, encrypted.",
   "phoneAi.cancelled": "Stopped.",
   "phoneAi.chatTitle": "AI agent",
   "phoneAi.close": "Close",
