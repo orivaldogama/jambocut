@@ -9,15 +9,20 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,6 +38,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -42,13 +48,14 @@ import app.concat.editor.agent.McpService
 import app.concat.editor.agent.PairingQr
 import app.concat.editor.concat
 import app.concat.editor.ui.Palette
+import app.concat.editor.ui.icons.ConcatIcons
+import app.concat.editor.ui.components.ConcatIcon
+import app.concat.editor.ui.theme.ConcatColors
 
 /**
- * JamboCut's agent connection: the MCP remote control (opt-in, token
- * pairing, revocation), on its own settings page. The social export
- * presets that used to share this section live in SocialSection.
- * Its words are locale keys like the rest of the interface
- * (phoneAgent.*).
+ * Agent and connection, as approved: connection row, state, paired
+ * agents, pair a new one. No wall of explanation; the QR and the
+ * endpoint only appear inside the pairing sheet the user opens.
  */
 @Composable
 fun AgentConnectionSection() {
@@ -57,148 +64,179 @@ fun AgentConnectionSection() {
     val status by app.mcp.status.collectAsStateWithLifecycle()
     val pendingPair by app.mcp.pendingPair.collectAsStateWithLifecycle()
     val pairedClients by app.mcp.pairedClients.collectAsStateWithLifecycle()
-    var copied by remember { mutableStateOf<String?>(null) }
+    var pairing by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf(false) }
 
-    fun copy(label: String, value: String) {
-        context.getSystemService(ClipboardManager::class.java)
-            .setPrimaryClip(ClipData.newPlainText(label, value))
-        copied = label
+    fun setRunning(on: Boolean) {
+        if (on) {
+            ContextCompat.startForegroundService(context, Intent(context, McpService::class.java))
+        } else {
+            context.startService(Intent(context, McpService::class.java).setAction(McpService.ACTION_STOP))
+        }
     }
 
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(Palette.surface).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(stringResource(R.string.phoneAgent_remoteControl), color = Palette.text, fontSize = 15.sp)
-                Text(
-                    stringResource(R.string.phoneAgent_remoteControlNote),
-                    color = Palette.muted,
-                    fontSize = 12.sp,
-                )
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+        // Connection row: [x] when on, tap toggles.
+        Row(
+            Modifier.fillMaxWidth().clickable { setRunning(!status.running) }
+                .padding(vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                Modifier.size(40.dp).clip(RoundedCornerShape(4.dp))
+                    .background(ConcatColors.raised),
+                contentAlignment = Alignment.Center,
+            ) {
+                ConcatIcon(ConcatIcons.Waveform, tint = Palette.accent, size = 20.dp)
             }
-            Switch(
-                checked = status.running,
-                onCheckedChange = { on ->
-                    if (on) {
-                        ContextCompat.startForegroundService(
-                            context,
-                            Intent(context, McpService::class.java),
-                        )
-                    } else {
-                        context.startService(
-                            Intent(context, McpService::class.java).setAction(McpService.ACTION_STOP),
-                        )
-                    }
-                },
-            )
-        }
-        status.error?.let { Text(it, color = Palette.muted, fontSize = 12.sp) }
-        if (status.running) {
-            val endpoint = status.endpoint ?: app.mcp.endpoint()
-            Text(
-                endpoint ?: stringResource(R.string.phoneAgent_noLocalNetwork),
-                color = Palette.text,
-                fontSize = 13.sp,
-                fontFamily = FontFamily.Monospace,
-            )
-            Text(
-                status.lastMethod?.let {
-                    stringResource(R.string.phoneAgent_requestsServedLast, status.requests, it)
-                } ?: stringResource(R.string.phoneAgent_requestsServed, status.requests),
-                color = Palette.muted,
-                fontSize = 12.sp,
-            )
-            Text(
-                stringResource(R.string.phoneAgent_plainHttpWarning),
-                color = Palette.muted,
-                fontSize = 12.sp,
-            )
-            val qr = remember(endpoint) {
-                endpoint?.let { PairingQr.bitmap(PairingQr.payload(it)) }
-            }
-            if (qr != null) {
-                Text(
-                    stringResource(R.string.phoneAgent_qrHeading),
-                    color = Palette.text,
-                    fontSize = 14.sp,
-                )
-                Image(
-                    bitmap = qr.asImageBitmap(),
-                    contentDescription = stringResource(R.string.phoneAgent_qrDescription),
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .size(192.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color.White)
-                        .padding(8.dp),
-                )
-                Text(
-                    stringResource(R.string.phoneAgent_qrNote),
-                    color = Palette.muted,
-                    fontSize = 12.sp,
-                )
-                Text(
-                    stringResource(R.string.phoneAgent_qrWarning),
-                    color = Palette.muted,
-                    fontSize = 12.sp,
-                )
-            }
-        }
-        pendingPair?.let { pending ->
-            Text(
-                stringResource(R.string.phoneAgent_pairQuestion, pending.client),
-                color = Palette.text,
-                fontSize = 14.sp,
-            )
-            Text(
-                stringResource(R.string.phoneAgent_pairNote),
-                color = Palette.muted,
-                fontSize = 12.sp,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { app.mcp.decidePair(true) }) {
-                    Text(stringResource(R.string.phoneAgent_allow))
-                }
-                OutlinedButton(onClick = { app.mcp.decidePair(false) }) {
-                    Text(stringResource(R.string.phoneAgent_deny))
-                }
-            }
-        }
-        if (pairedClients.isNotEmpty()) {
-            Text(stringResource(R.string.phoneAgent_pairedAgents), color = Palette.text, fontSize = 14.sp)
-            pairedClients.forEach { client ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(client.name, color = Palette.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { app.mcp.revokeClient(client.id) }) {
-                        Text(stringResource(R.string.phoneAgent_revoke))
-                    }
-                }
-            }
-        }
-        Text(
-            stringResource(R.string.phoneAgent_pairingNote),
-            color = Palette.muted,
-            fontSize = 12.sp,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { copy("token", app.mcp.token()) }) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(stringResource(R.string.phoneAgent_remoteControl), color = Palette.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 Text(
                     stringResource(
-                        if (copied == "token") R.string.phoneAgent_tokenCopied
-                        else R.string.phoneAgent_copyToken,
+                        if (status.running) R.string.phoneSettings_agentOn
+                        else R.string.phoneSettings_agentOff,
                     ),
+                    color = Palette.muted, fontSize = 12.sp,
                 )
             }
-            OutlinedButton(onClick = { app.mcp.revoke() }) {
-                Text(stringResource(R.string.phoneAgent_revokeToken))
+            Text(
+                if (status.running) "[x]" else "[ ]",
+                color = Palette.accent, fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                modifier = Modifier.border(1.dp, Palette.accent, RoundedCornerShape(4.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+        }
+        Hairline()
+        status.error?.let {
+            Text(it, color = ConcatColors.danger, fontSize = 12.sp, modifier = Modifier.padding(vertical = 8.dp))
+        }
+        // State row.
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(stringResource(R.string.phoneAgent_state), color = Palette.text, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    status.lastMethod?.let {
+                        stringResource(R.string.phoneAgent_requestsServedLast, status.requests, it)
+                    } ?: stringResource(R.string.phoneAgent_requestsServed, status.requests),
+                    color = Palette.muted, fontSize = 12.sp,
+                )
+            }
+            Text(
+                if (status.running) "■ " + stringResource(R.string.phoneAgent_online)
+                else stringResource(R.string.phoneAgent_offline),
+                color = if (status.running) ConcatColors.green else Palette.muted,
+                fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.clip(RoundedCornerShape(4.dp))
+                    .background(ConcatColors.raised)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            )
+        }
+        Hairline()
+
+        pendingPair?.let { pending ->
+            Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(stringResource(R.string.phoneAgent_pairQuestion, pending.client), color = Palette.text, fontSize = 14.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { app.mcp.decidePair(true) }, modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.phoneAgent_allow))
+                    }
+                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { app.mcp.decidePair(false) }, modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.phoneAgent_deny))
+                    }
+                }
+            }
+            Hairline()
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Text(
+            "[+] " + stringResource(R.string.phoneAgent_pairedAgents).uppercase(),
+            color = Palette.text, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+        )
+        if (pairedClients.isEmpty()) {
+            Text(
+                stringResource(R.string.phoneAgent_nonePaired),
+                color = Palette.muted, fontSize = 12.sp,
+                modifier = Modifier.padding(vertical = 12.dp),
+            )
+        }
+        pairedClients.forEach { client ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    Modifier.size(40.dp).clip(RoundedCornerShape(4.dp)).background(Palette.accent),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(client.name.take(1).uppercase(), color = ConcatColors.onAccent, fontWeight = FontWeight.Bold)
+                }
+                Text(client.name, color = Palette.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { app.mcp.revokeClient(client.id) }) {
+                    Text(stringResource(R.string.phoneAgent_revoke), color = ConcatColors.danger)
+                }
+            }
+            Hairline()
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Row(
+            Modifier.fillMaxWidth().height(52.dp)
+                .border(1.dp, ConcatColors.lineStrong, RoundedCornerShape(4.dp))
+                .clickable {
+                    if (!status.running) setRunning(true)
+                    pairing = !pairing
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Text("+ " + stringResource(R.string.phoneAgent_pairNew), color = Palette.text, fontSize = 14.sp)
+        }
+
+        if (pairing && status.running) {
+            val endpoint = status.endpoint ?: app.mcp.endpoint()
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                if (endpoint == null) {
+                    Text(stringResource(R.string.phoneAgent_noLocalNetwork), color = Palette.muted, fontSize = 12.sp)
+                } else {
+                    Text(endpoint, color = Palette.text, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                    val qr = remember(endpoint) { PairingQr.bitmap(PairingQr.payload(endpoint)) }
+                    if (qr != null) {
+                        Image(
+                            bitmap = qr.asImageBitmap(),
+                            contentDescription = stringResource(R.string.phoneAgent_qrDescription),
+                            modifier = Modifier.size(192.dp).clip(RoundedCornerShape(4.dp))
+                                .background(Color.White).padding(8.dp),
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = {
+                            context.getSystemService(ClipboardManager::class.java)
+                                .setPrimaryClip(ClipData.newPlainText("token", app.mcp.token()))
+                            copied = true
+                        }) {
+                            Text(stringResource(if (copied) R.string.phoneAgent_tokenCopied else R.string.phoneAgent_copyToken))
+                        }
+                        OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { app.mcp.revoke() }) {
+                            Text(stringResource(R.string.phoneAgent_revokeToken))
+                        }
+                    }
+                }
             }
         }
-        Text(
-            stringResource(R.string.phoneAgent_revokeTokenNote),
-            color = Palette.muted,
-            fontSize = 12.sp,
-        )
     }
+}
+
+@Composable
+private fun Hairline() {
+    Box(Modifier.fillMaxWidth().height(1.dp).background(ConcatColors.line))
 }

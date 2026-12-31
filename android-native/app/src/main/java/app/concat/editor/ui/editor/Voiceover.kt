@@ -200,8 +200,7 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
             when (val state = ui.state) {
                 VoiceoverState.Idle -> {
                     SectionLabel(stringResource(R.string.phoneVoiceover_hint))
-                    Button(
-                        onClick = ::begin,
+                    Button(shape = RoundedCornerShape(4.dp), onClick = ::begin,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF375F)),
                         modifier = Modifier.size(84.dp),
@@ -209,7 +208,7 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
                 }
                 is VoiceoverState.CountIn -> {
                     Text("${state.seconds}", fontSize = 64.sp, fontWeight = FontWeight.Bold, color = Palette.text)
-                    OutlinedButton(onClick = voiceover::discard) { Text(stringResource(R.string.common_cancel)) }
+                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = voiceover::discard) { Text(stringResource(R.string.common_cancel)) }
                 }
                 is VoiceoverState.Recording -> {
                     val whole = state.elapsed.toLong()
@@ -220,11 +219,11 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
                         fontSize = 20.sp,
                     )
                     LevelMeter(state.level)
-                    Button(onClick = {
+                    Button(shape = RoundedCornerShape(4.dp), onClick = {
                         voiceover.stop(editor)
                         onDismiss()
                     }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.phoneVoiceover_stopAndPlace)) }
-                    OutlinedButton(onClick = voiceover::discard, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.phoneVoiceover_discard)) }
+                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = voiceover::discard, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.phoneVoiceover_discard)) }
                 }
             }
             Spacer(Modifier.height(4.dp).navigationBarsPadding())

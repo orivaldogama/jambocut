@@ -119,7 +119,7 @@ fun UpdateSection() {
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     when {
-                        downloaded != null -> OutlinedButton(onClick = {
+                        downloaded != null -> OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = {
                             if (Updater.canInstall(context)) {
                                 context.startActivity(Updater.installIntent(context, downloaded!!))
                             } else {
@@ -136,7 +136,7 @@ fun UpdateSection() {
                                 ),
                             )
                         }
-                        progress == null -> OutlinedButton(onClick = {
+                        progress == null -> OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = {
                             error = null
                             progress = 0f
                             scope.launch {
@@ -161,7 +161,7 @@ fun UpdateSection() {
         }
         error?.let { Text(it, color = Palette.muted, fontSize = 13.sp) }
         Spacer(Modifier.height(2.dp))
-        OutlinedButton(onClick = { verify() }, enabled = !checking && progress == null) {
+        OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { verify() }, enabled = !checking && progress == null) {
             Text(stringResource(R.string.phoneUpdate_checkForUpdate))
         }
     }

@@ -245,7 +245,7 @@ fun AssetsPanel(projectPath: String, model: EditorViewModel, onClose: () -> Unit
         }
         status?.let { Text(it, color = Palette.muted, fontSize = 12.sp) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = {
+            OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = {
                 val credits = AssetCredits.text(projectPath)
                 if (credits.isBlank()) {
                     status = noCreditsText

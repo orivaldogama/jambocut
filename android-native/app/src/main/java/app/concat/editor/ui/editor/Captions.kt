@@ -293,20 +293,18 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                     CaptionStyleCards(ui.styles, ui.style, captions::chooseStyle)
                     SectionLabel(stringResource(R.string.captions_wordsOnScreen))
                     ChoiceChips(CAPTION_LAYOUTS, CAPTION_LAYOUTS.first { it.first == ui.layout }, { stringResource(it.second) }) { captions.chooseLayout(it.first) }
-                    Button(
-                        onClick = captions::transcribe,
+                    Button(shape = RoundedCornerShape(4.dp), onClick = captions::transcribe,
                         enabled = ui.clipId != null && models.info.transcribers.any { it.id == ui.model && it.downloaded },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(stringResource(R.string.phoneCaptions_transcribe)) }
-                    OutlinedButton(
-                        onClick = { pickSubtitles.launch(arrayOf("application/x-subrip", "text/*", "application/octet-stream")) },
+                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { pickSubtitles.launch(arrayOf("application/x-subrip", "text/*", "application/octet-stream")) },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(stringResource(R.string.captions_importSrt)) }
                 }
                 CaptionsStep.Hearing -> {
                     JobProgress(ui.stage, ui.fraction)
                     SectionLabel(stringResource(R.string.phoneCaptions_carriesOn))
-                    OutlinedButton(onClick = captions::cancel, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.common_cancel)) }
+                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = captions::cancel, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.common_cancel)) }
                 }
                 CaptionsStep.Review -> {
                     SectionLabel(if (ui.segments.size == 1) stringResource(R.string.phoneCaptions_oneLineHeard) else stringResource(R.string.phoneCaptions_linesHeard, ui.segments.size))
@@ -332,9 +330,8 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = captions::discard, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.phoneCaptions_discard)) }
-                        Button(
-                            onClick = { captions.place(editor, onDismiss) },
+                        OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = captions::discard, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.phoneCaptions_discard)) }
+                        Button(shape = RoundedCornerShape(4.dp), onClick = { captions.place(editor, onDismiss) },
                             enabled = ui.segments.any { it.text.isNotBlank() },
                             modifier = Modifier.weight(1f),
                         ) { Text(stringResource(R.string.phoneCaptions_place)) }

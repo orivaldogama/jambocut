@@ -660,23 +660,10 @@ private fun TopBar(
         Modifier.fillMaxWidth().height(Dimens.topBar).padding(horizontal = Spacing.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconAction(ConcatIcons.Close, stringResource(R.string.phoneEditor_saveAndClose), onClose)
-        Box(Modifier.weight(1f).fillMaxHeight().clickable(onClickLabel = stringResource(R.string.phoneCommon_rename), onClick = onRename), contentAlignment = Alignment.Center) {
+        IconAction(ConcatIcons.ChevronLeft, stringResource(R.string.phoneEditor_saveAndClose), onClose)
+        Box(Modifier.weight(1f).fillMaxHeight().clickable(onClickLabel = stringResource(R.string.phoneCommon_rename), onClick = onRename), contentAlignment = Alignment.CenterStart) {
             Text(name, style = ConcatType.heading, color = ConcatColors.fg, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = Spacing.sm))
         }
-        if (resolution.isNotEmpty()) {
-            Box(
-                Modifier.height(28.dp).clip(RoundedCornerShape(Radii.sm)).border(1.dp, ConcatColors.lineStrong, RoundedCornerShape(Radii.sm))
-                    .clickable(onClickLabel = stringResource(R.string.phoneEditor_exportSettings), onClick = onExport).padding(horizontal = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(resolution, style = ConcatType.badge.copy(fontSize = 11.sp), color = ConcatColors.fg)
-                    ConcatIcon(ConcatIcons.ChevronDown, tint = ConcatColors.fgMuted, size = 14.dp)
-                }
-            }
-        }
-        Spacer(Modifier.width(Spacing.sm))
         AccentButton(stringResource(R.string.common_export), onExport, enabled = canExport, height = 32.dp, modifier = Modifier.padding(end = Spacing.xs))
     }
 }
@@ -700,6 +687,19 @@ private fun Transport(
         Modifier.fillMaxWidth().height(Dimens.transport).padding(horizontal = Spacing.md),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        Box(
+            Modifier.size(44.dp).clip(RoundedCornerShape(4.dp))
+                .background(if (duration > 0) ConcatColors.accent else ConcatColors.raised)
+                .clickable(enabled = duration > 0, onClick = onPlay),
+            contentAlignment = Alignment.Center,
+        ) {
+            ConcatIcon(
+                if (playing) ConcatIcons.Pause else ConcatIcons.Play,
+                tint = ConcatColors.onAccent, size = 22.dp,
+                label = stringResource(if (playing) R.string.previewPane_pause else R.string.previewPane_play),
+            )
+        }
+        Spacer(Modifier.width(Spacing.md))
         Text(
             buildAnnotatedString {
                 withStyle(SpanStyle(color = ConcatColors.fg)) { append(shortTimecode(position)) }
@@ -708,7 +708,6 @@ private fun Transport(
             style = ConcatType.timecode,
             modifier = Modifier.weight(1f),
         )
-        IconAction(if (playing) ConcatIcons.Pause else ConcatIcons.Play, stringResource(if (playing) R.string.previewPane_pause else R.string.previewPane_play), onPlay, enabled = duration > 0, size = 24.dp, box = 44.dp)
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
             if (keyframe != null) {
                 IconAction(
@@ -730,43 +729,54 @@ private fun Transport(
 
 @Composable
 private fun Toolbar(tools: List<Tool>, key: String, onAll: () -> Unit) {
-    Box(Modifier.fillMaxWidth().height(Dimens.toolbar).background(ConcatColors.launchPanel)) {
+    Column(Modifier.fillMaxWidth().background(ConcatColors.page)) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(ConcatColors.line))
-        // Keyed by what is selected, not by the tools' states, so a tool
-        // lighting up does not swap the row (and lose its scroll).
-        Crossfade(targetState = key, animationSpec = Motion.tweenShort(), label = "toolbar") { _ ->
-            val shown = tools
-            Row(
-                Modifier.fillMaxSize().horizontalScroll(rememberScrollState()).padding(horizontal = Spacing.xs, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                for ((i, tool) in shown.withIndex()) {
-                    if (i == 0 && tool.label.isEmpty()) {
-                        // The way back: a narrow chevron and a rule after it.
-                        Box(
-                            Modifier.width(44.dp).fillMaxHeight().clip(RoundedCornerShape(Radii.md)).clickable(onClickLabel = stringResource(R.string.phoneCommon_back), onClick = tool.onClick),
-                            contentAlignment = Alignment.Center,
-                        ) { ConcatIcon(tool.icon, size = 22.dp, label = stringResource(R.string.phoneCommon_back)) }
-                        Box(Modifier.width(1.dp).height(32.dp).background(ConcatColors.lineStrong))
-                        Spacer(Modifier.width(Spacing.xs))
-                    } else {
-                        ToolButton(tool.icon, tool.label, tool.onClick, active = tool.active, enabled = tool.enabled)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = Spacing.md, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "[+] " + stringResource(R.string.phoneEditor_manualTools).uppercase(),
+                style = ConcatType.label, color = ConcatColors.fg,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                stringResource(R.string.phoneEditor_toolsCount, tools.size),
+                style = ConcatType.caption, color = ConcatColors.fgDim,
+            )
+        }
+        Row(Modifier.fillMaxWidth().height(Dimens.toolbar), verticalAlignment = Alignment.CenterVertically) {
+            Crossfade(targetState = key, animationSpec = Motion.tweenShort(), label = "toolbar", modifier = Modifier.weight(1f)) { _ ->
+                Row(
+                    Modifier.fillMaxSize().horizontalScroll(rememberScrollState()).padding(horizontal = Spacing.xs, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    for ((i, tool) in tools.withIndex()) {
+                        if (i == 0 && tool.label.isEmpty()) {
+                            Box(
+                                Modifier.width(44.dp).fillMaxHeight().clip(RoundedCornerShape(Radii.md)).clickable(onClickLabel = stringResource(R.string.phoneCommon_back), onClick = tool.onClick),
+                                contentAlignment = Alignment.Center,
+                            ) { ConcatIcon(tool.icon, size = 22.dp, label = stringResource(R.string.phoneCommon_back)) }
+                            Box(Modifier.width(1.dp).height(32.dp).background(ConcatColors.lineStrong))
+                            Spacer(Modifier.width(Spacing.xs))
+                        } else {
+                            ToolButton(tool.icon, tool.label, tool.onClick, active = tool.active, enabled = tool.enabled)
+                        }
                     }
                 }
             }
-        }
-        // Every manual tool at once, for whoever does not want to scroll.
-        Box(
-            Modifier.align(Alignment.CenterEnd).padding(end = Spacing.sm)
-                .clip(RoundedCornerShape(4.dp)).background(ConcatColors.accentSoft)
-                .border(1.dp, ConcatColors.accent, RoundedCornerShape(4.dp))
-                .clickable(onClickLabel = stringResource(R.string.phoneEditor_allTools), onClick = onAll)
-                .padding(horizontal = 10.dp, vertical = 8.dp),
-        ) {
-            Text(
-                stringResource(R.string.phoneEditor_allTools),
-                style = ConcatType.label, color = ConcatColors.accent,
-            )
+            Column(
+                Modifier.width(64.dp).fillMaxHeight()
+                    .background(ConcatColors.accentSoft)
+                    .border(1.dp, ConcatColors.accent, RoundedCornerShape(4.dp))
+                    .clickable(onClickLabel = stringResource(R.string.phoneEditor_allTools), onClick = onAll)
+                    .padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                ConcatIcon(ConcatIcons.Rows, tint = ConcatColors.accent, size = 20.dp)
+                Text(stringResource(R.string.phoneEditor_allTools), style = ConcatType.label, color = ConcatColors.accent)
+            }
         }
     }
 }

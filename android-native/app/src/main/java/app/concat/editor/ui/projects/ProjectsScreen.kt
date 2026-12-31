@@ -10,6 +10,7 @@ import androidx.compose.ui.res.stringResource
 import android.graphics.BitmapFactory
 import android.text.format.DateUtils
 import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -163,13 +164,23 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
         return ProjectCard(info, image, duration, bytes)
     }
 
-    fun create(name: String, aspect: Aspect, onOpen: (String) -> Unit) {
+    fun create(
+        name: String,
+        aspect: Aspect,
+        onOpen: (String) -> Unit,
+        onError: (String) -> Unit = { message ->
+            _ui.update { it.copy(message = message) }
+        },
+    ) {
         viewModelScope.launch {
             try {
                 val path = app.api.createProject(app.projectsDir.absolutePath, name.trim(), aspect.width, aspect.height, 30)
+                reload()
                 onOpen(path)
             } catch (error: Exception) {
-                _ui.update { it.copy(message = error.message) }
+                // The create screen stays up with the cause shown; the
+                // user is never trapped on a dead screen.
+                onError(error.message ?: "could not create the project")
             }
         }
     }
@@ -291,17 +302,16 @@ fun ProjectsScreen(
         Spacing.lg
     }
     LazyVerticalGrid(
-        columns = GridCells.Fixed(tileColumns()),
+        columns = GridCells.Fixed(if (windowDp < 600) 1 else tileColumns()),
         modifier = Modifier.fillMaxSize().background(ConcatColors.page).safeDrawingPadding(),
         contentPadding = PaddingValues(horizontal = sidePadding, vertical = Spacing.md),
         horizontalArrangement = Arrangement.spacedBy(Spacing.md),
-        verticalArrangement = Arrangement.spacedBy(Spacing.md),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("JamboCut", style = ConcatType.display, color = ConcatColors.fg, modifier = Modifier.weight(1f))
-                    IconAction(ConcatIcons.Settings, stringResource(R.string.common_settings), onSettings)
                 }
                 if (ui.fake) {
                     Text(stringResource(R.string.phoneProjects_inMemory), style = ConcatType.caption, color = ConcatColors.fgDim)
@@ -310,15 +320,8 @@ fun ProjectsScreen(
         }
         item(span = { GridItemSpan(maxLineSpan) }) { NewProjectCard { creating = "" } }
         item(span = { GridItemSpan(maxLineSpan) }) {
-            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
-                QuickAction(ConcatIcons.Rows, stringResource(R.string.mediaPane_autoCaptions), Modifier.weight(1f)) { creating = "captions" }
-                QuickAction(ConcatIcons.Waveform, stringResource(R.string.speech_textToSpeech), Modifier.weight(1f)) { creating = "speech" }
-                QuickAction(ConcatIcons.Slot, stringResource(R.string.mediaPane_templates), Modifier.weight(1f)) { templates = true }
-            }
-        }
-        item(span = { GridItemSpan(maxLineSpan) }) {
             Row(Modifier.padding(top = Spacing.sm), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.phoneProjects_projects), style = ConcatType.title, color = ConcatColors.fg)
+                Text("[+] " + stringResource(R.string.phoneProjects_projects).uppercase(), style = ConcatType.label, color = ConcatColors.fg)
                 if (ui.projects.isNotEmpty()) {
                     Text("  ${ui.projects.size}", style = ConcatType.label, color = ConcatColors.fgDim)
                 }
@@ -355,11 +358,13 @@ fun ProjectsScreen(
     }
 
     creating?.let { tool ->
-        NewProjectDialog(
+        NewProjectScreen(
             onDismiss = { creating = null },
-            onCreate = { name, aspect ->
-                creating = null
-                model.create(name, aspect) { path -> onOpen(path, tool.ifEmpty { null }) }
+            onCreate = { name, aspect, onError ->
+                model.create(name, aspect, { path ->
+                    creating = null
+                    onOpen(path, tool.ifEmpty { null })
+                }, onError)
             },
         )
     }
@@ -403,45 +408,15 @@ fun ProjectsScreen(
 
 @Composable
 private fun NewProjectCard(onClick: () -> Unit) {
-    Box(
-        Modifier.fillMaxWidth().height(128.dp).clip(RoundedCornerShape(Radii.xl))
-            .background(ConcatColors.launchRaised)
-            .border(1.dp, ConcatColors.line, RoundedCornerShape(Radii.xl))
-            .clickable(onClickLabel = stringResource(R.string.start_newProject), onClick = onClick),
-        contentAlignment = Alignment.CenterStart,
+    Row(
+        Modifier.fillMaxWidth().height(52.dp)
+            .border(1.dp, ConcatColors.lineStrong, RoundedCornerShape(4.dp))
+            .clickable(onClickLabel = stringResource(R.string.start_newProject), onClick = onClick)
+            .padding(horizontal = Spacing.lg),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
-        Row(Modifier.padding(horizontal = Spacing.xl), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(56.dp).clip(CircleShape).background(ConcatColors.accent), contentAlignment = Alignment.Center) {
-                ConcatIcon(ConcatIcons.Plus, tint = ConcatColors.onAccent, size = 28.dp)
-            }
-            Spacer(Modifier.width(Spacing.lg))
-            Column {
-                Text(stringResource(R.string.start_newProject), style = ConcatType.title.copy(fontSize = ConcatType.title.fontSize * 1.15f), color = ConcatColors.fg)
-                Spacer(Modifier.height(2.dp))
-                Text(stringResource(R.string.phoneProjects_newTagline), style = ConcatType.label, color = ConcatColors.fgMuted)
-            }
-        }
-    }
-}
-
-@Composable
-private fun QuickAction(icon: ImageVector, label: String, modifier: Modifier, note: String? = null, enabled: Boolean = true, onClick: () -> Unit) {
-    Column(
-        modifier.height(88.dp).clip(RoundedCornerShape(Radii.lg)).background(ConcatColors.launchPanel)
-            .clickable(enabled = enabled, onClick = onClick).padding(Spacing.md),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(32.dp).clip(CircleShape).background(ConcatColors.raised), contentAlignment = Alignment.Center) {
-                ConcatIcon(icon, tint = if (enabled) ConcatColors.accent else ConcatColors.fgDim, size = 18.dp)
-            }
-            Spacer(Modifier.weight(1f))
-            if (note != null) {
-                Text(note, style = ConcatType.badge, color = ConcatColors.fgDim,
-                    modifier = Modifier.clip(RoundedCornerShape(Radii.xs)).background(ConcatColors.raised).padding(horizontal = 5.dp, vertical = 2.dp))
-            }
-        }
-        Text(label, style = ConcatType.label, color = if (enabled) ConcatColors.fg else ConcatColors.fgDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("+ " + stringResource(R.string.start_newProject), style = ConcatType.body, color = ConcatColors.fg)
     }
 }
 
@@ -475,68 +450,72 @@ private fun ProjectTile(card: ProjectCard, onOpen: () -> Unit, onRename: () -> U
     var menu by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     val project = card.info
-    Column(
-        Modifier.clip(RoundedCornerShape(Radii.lg)).combinedClickable(
-            onClick = onOpen,
-            onLongClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                menu = true
-            },
-            onLongClickLabel = stringResource(R.string.trackHeader_more),
-        ),
-    ) {
-        Box(Modifier.fillMaxWidth().aspectRatio(0.92f).clip(RoundedCornerShape(Radii.lg)).background(ConcatColors.launchPanel)) {
-            if (card.thumbnail != null) {
-                Image(card.thumbnail, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            } else {
-                Box(
-                    Modifier.fillMaxSize().background(ConcatColors.launchRaised),
-                    contentAlignment = Alignment.Center,
-                ) { ConcatIcon(ConcatIcons.Film, tint = Color.White.copy(alpha = 0.5f), size = 28.dp) }
-            }
-            card.duration?.let {
-                Text(
-                    secondsLabel(it),
-                    style = ConcatType.badge.copy(fontFeatureSettings = "tnum"),
-                    color = Color.White,
-                    modifier = Modifier.align(Alignment.BottomEnd).padding(Spacing.sm)
-                        .clip(RoundedCornerShape(Radii.xs)).background(Color.Black.copy(alpha = 0.6f)).padding(horizontal = 5.dp, vertical = 2.dp),
-                )
-            }
-            Text(
-                Formatter.formatShortFileSize(LocalContext.current, card.bytes),
-                style = ConcatType.badge,
-                color = Color.White.copy(alpha = 0.85f),
-                modifier = Modifier.align(Alignment.TopStart).padding(Spacing.sm)
-                    .clip(RoundedCornerShape(Radii.xs)).background(Color.Black.copy(alpha = 0.45f)).padding(horizontal = 5.dp, vertical = 2.dp),
-            )
-            Box(Modifier.align(Alignment.TopEnd)) {
-                IconAction(ConcatIcons.More, stringResource(R.string.trackHeader_more), { menu = true }, tint = Color.White, size = 18.dp, box = 36.dp)
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = ConcatColors.launchRaised) {
-                    DropdownMenuItem(text = { Text(stringResource(R.string.phoneCommon_rename)) }, leadingIcon = { ConcatIcon(ConcatIcons.TextMark, size = 18.dp) }, onClick = {
-                        menu = false
-                        onRename()
-                    })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.studio_duplicate)) }, leadingIcon = { ConcatIcon(ConcatIcons.Copy, size = 18.dp) }, onClick = {
-                        menu = false
-                        onDuplicate()
-                    })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.phoneTemplates_saveAs)) }, leadingIcon = { ConcatIcon(ConcatIcons.Slot, size = 18.dp) }, onClick = {
-                        menu = false
-                        onSaveTemplate()
-                    })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.common_delete), color = ConcatColors.danger) }, leadingIcon = { ConcatIcon(ConcatIcons.Trash, tint = ConcatColors.danger, size = 18.dp) }, onClick = {
-                        menu = false
-                        onDelete()
-                    })
+    Column {
+        Row(
+            Modifier.fillMaxWidth().combinedClickable(
+                onClick = onOpen,
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    menu = true
+                },
+                onLongClickLabel = stringResource(R.string.trackHeader_more),
+            ).padding(vertical = Spacing.md),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.md),
+        ) {
+            Box(
+                Modifier.size(width = 54.dp, height = 72.dp)
+                    .clip(RoundedCornerShape(4.dp)).background(ConcatColors.accent),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (card.thumbnail != null) {
+                    Image(card.thumbnail, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                } else {
+                    ConcatIcon(ConcatIcons.Film, tint = Color.White.copy(alpha = 0.7f), size = 22.dp)
+                }
+                card.duration?.let {
+                    Text(
+                        secondsLabel(it),
+                        style = ConcatType.badge, color = Color.White,
+                        modifier = Modifier.align(Alignment.BottomStart).padding(4.dp)
+                            .clip(RoundedCornerShape(4.dp)).background(Color.Black.copy(alpha = 0.6f))
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                    )
                 }
             }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(project.name, style = ConcatType.body, color = ConcatColors.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    listOfNotNull(
+                        aspectLabel(project.width, project.height),
+                        openedLabel(project.openedAt).ifEmpty { null },
+                        Formatter.formatShortFileSize(LocalContext.current, card.bytes),
+                    ).joinToString(" · "),
+                    style = ConcatType.caption, color = ConcatColors.fgDim,
+                )
+            }
+            Box {
+                IconAction(ConcatIcons.More, stringResource(R.string.trackHeader_more), { menu = true }, tint = ConcatColors.fgDim, size = 18.dp, box = 36.dp)
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = ConcatColors.launchRaised) {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.phoneCommon_rename)) }, onClick = { menu = false; onRename() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.studio_duplicate)) }, onClick = { menu = false; onDuplicate() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.phoneTemplates_saveAs)) }, onClick = { menu = false; onSaveTemplate() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.common_delete), color = ConcatColors.danger) }, onClick = { menu = false; onDelete() })
+                }
+            }
+            Text(">", style = ConcatType.body, color = ConcatColors.fgDim)
         }
-        Spacer(Modifier.height(6.dp))
-        Text(project.name, style = ConcatType.label.copy(fontSize = ConcatType.body.fontSize), color = ConcatColors.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 2.dp))
-        Text(openedLabel(project.openedAt), style = ConcatType.caption, color = ConcatColors.fgDim, modifier = Modifier.padding(horizontal = 2.dp, vertical = 1.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(ConcatColors.line))
     }
+}
+
+private fun aspectLabel(width: Int, height: Int): String = when {
+    width <= 0 || height <= 0 -> ""
+    width * 16 == height * 9 -> "9:16"
+    width * 5 == height * 4 -> "4:5"
+    width == height -> "1:1"
+    width * 9 == height * 16 -> "16:9"
+    else -> "${width}×${height}"
 }
 
 /** When it was last opened: recents give milliseconds (the in-memory engine) or seconds (the engine). */
@@ -546,105 +525,99 @@ private fun openedLabel(openedAt: Long): String {
     return DateUtils.getRelativeTimeSpanString(ms, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString()
 }
 
+/**
+ * New project as its own screen, as approved: name, the format this
+ * video is born with, Criar. Failure stays here with the cause shown;
+ * success opens the project. No dialog, no nested lazy grid.
+ */
 @Composable
-private fun NewProjectDialog(onDismiss: () -> Unit, onCreate: (String, Aspect) -> Unit) {
-    // A name of its own by default: a second "Untitled" would be refused as a folder that exists.
+private fun NewProjectScreen(
+    onDismiss: () -> Unit,
+    onCreate: (String, Aspect, (String) -> Unit) -> Unit,
+) {
     val initial = stringResource(R.string.phoneProjects_defaultName, SimpleDateFormat("MMM d HH.mm", Locale.getDefault()).format(Date()))
     val untitled = stringResource(R.string.phoneProjects_untitled)
     var name by remember { mutableStateOf(initial) }
     var format by remember { mutableStateOf(app.concat.editor.agent.ProjectFormats.all.first()) }
-    val columns = app.concat.editor.ui.formatGridColumns(
-        app.concat.editor.ui.windowClass(LocalConfiguration.current.screenWidthDp),
-    )
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = ConcatColors.launchRaised,
-        modifier = Modifier.widthIn(max = 560.dp),
-        title = { Text(stringResource(R.string.start_newProject), style = ConcatType.title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(Spacing.md)) {
-                OutlinedTextField(
-                    value = name, onValueChange = { name = it }, singleLine = true,
-                    label = { Text(stringResource(R.string.common_name)) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    stringResource(R.string.phoneProjects_format),
-                    style = ConcatType.label, color = ConcatColors.fgMuted,
-                )
-                // The format is born with the project: social presets
-                // with resolution and safe-area note, one column on a
-                // phone, two when the window has room.
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+    var creating by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    BackHandler(enabled = !creating, onBack = onDismiss)
+    Column(
+        Modifier.fillMaxSize().background(ConcatColors.page).safeDrawingPadding()
+            .padding(horizontal = Spacing.lg, vertical = Spacing.md),
+        verticalArrangement = Arrangement.spacedBy(Spacing.md),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconAction(ConcatIcons.ChevronLeft, stringResource(R.string.phoneCommon_back), onDismiss)
+            Text(stringResource(R.string.start_newProject), style = ConcatType.title, color = ConcatColors.fg)
+        }
+        OutlinedTextField(
+            value = name, onValueChange = { name = it }, singleLine = true,
+            label = { Text(stringResource(R.string.common_name)) },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !creating,
+        )
+        Text("[+] " + stringResource(R.string.phoneProjects_format).uppercase(), style = ConcatType.label, color = ConcatColors.fg)
+        Column(Modifier.weight(1f).fillMaxWidth()) {
+            for (option in app.concat.editor.agent.ProjectFormats.all) {
+                val preset = app.concat.editor.agent.SocialPresets.all.firstOrNull { it.id == option.id }
+                val picked = format.id == option.id
+                Row(
+                    Modifier.fillMaxWidth()
+                        .background(if (picked) ConcatColors.accentSoft else Color.Transparent)
+                        .clickable(enabled = !creating) { format = option }
+                        .padding(vertical = Spacing.md, horizontal = Spacing.sm),
+                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.sm),
                 ) {
-                    items(app.concat.editor.agent.ProjectFormats.all, key = { it.id }) { option ->
-                        val preset = app.concat.editor.agent.SocialPresets.all
-                            .firstOrNull { it.id == option.id }
-                        val picked = format.id == option.id
-                        Column(
-                            Modifier.clip(RoundedCornerShape(4.dp))
-                                .background(
-                                    if (picked) ConcatColors.accentSoft
-                                    else ConcatColors.launchPanel,
-                                )
-                                .border(
-                                    1.dp,
-                                    if (picked) ConcatColors.accent else ConcatColors.line,
-                                    RoundedCornerShape(4.dp),
-                                )
-                                .clickable { format = option }
-                                .padding(Spacing.md),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    if (picked) "[x]" else "[ ]",
-                                    style = ConcatType.label, color = ConcatColors.accent,
-                                )
-                                Spacer(Modifier.width(Spacing.sm))
-                                Text(
-                                    if (preset != null) {
-                                        stringResource(preset.labelRes)
-                                    } else {
-                                        stringResource(R.string.phoneAgent_presetYoutube)
-                                    },
-                                    style = ConcatType.body, color = ConcatColors.fg,
-                                )
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    option.aspectLabel, style = ConcatType.badge,
-                                    color = ConcatColors.accent,
-                                )
-                            }
-                            Text(
-                                "${option.width}×${option.height} · ${option.fps} fps",
-                                style = ConcatType.caption, color = ConcatColors.fgDim,
-                            )
-                            if (preset != null) {
-                                Text(
-                                    stringResource(preset.safeAreaRes),
-                                    style = ConcatType.caption, color = ConcatColors.fgMuted,
-                                )
-                            }
-                        }
+                    Text(if (picked) "[x]" else "[ ]", style = ConcatType.label, color = ConcatColors.accent)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            if (preset != null) stringResource(preset.labelRes)
+                            else stringResource(R.string.phoneAgent_presetYoutube),
+                            style = ConcatType.body, color = ConcatColors.fg,
+                        )
+                        Text(
+                            "${option.width}×${option.height} · ${option.fps} fps" +
+                                (preset?.let { " · " + stringResource(it.safeAreaRes) } ?: ""),
+                            style = ConcatType.caption, color = ConcatColors.fgDim,
+                        )
                     }
+                    Text(
+                        option.aspectLabel, style = ConcatType.badge, color = ConcatColors.accent,
+                        modifier = Modifier.border(1.dp, ConcatColors.accent, RoundedCornerShape(4.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
                 }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(ConcatColors.line))
             }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val aspect = Aspect.entries.first {
-                    it.width == format.width && it.height == format.height
-                }
-                onCreate(name.ifBlank { untitled }, aspect)
-            }) { Text(stringResource(R.string.start_create)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.common_cancel)) } },
-    )
+        }
+        error?.let {
+            Text(it, style = ConcatType.body, color = ConcatColors.danger)
+        }
+        Row(
+            Modifier.fillMaxWidth().height(52.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (creating) ConcatColors.raised else ConcatColors.accent)
+                .clickable(enabled = !creating) {
+                    creating = true
+                    error = null
+                    val aspect = Aspect.entries.first { it.width == format.width && it.height == format.height }
+                    onCreate(name.ifBlank { untitled }, aspect) { message ->
+                        creating = false
+                        error = message
+                    }
+                },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                if (creating) stringResource(R.string.phoneCommon_loading)
+                else stringResource(R.string.start_create),
+                style = ConcatType.body, color = ConcatColors.onAccent,
+            )
+        }
+    }
 }
 
 @Composable

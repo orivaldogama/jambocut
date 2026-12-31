@@ -233,20 +233,33 @@ pub struct Shared {
 impl Shared {
     /// A backend over `api`, which the caller keeps using itself.
     pub fn new(api: Arc<Mutex<Api>>) -> Shared {
-        if let Ok(mut held) = api.lock() {
-            held.add_capability("mcp");
-        }
+        api.lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .add_capability("mcp");
         Shared { api }
     }
 }
 
 impl Backend for Shared {
     fn call(&mut self, request: Request) -> Result<Value, ApiError> {
+        // Recover a poisoned lock (a panic while it was held) instead
+        // of refusing every tool call until the app restarts.
         let mut api = self
             .api
             .lock()
-            .map_err(|_| ApiError::failed("the editor's API stopped after an earlier failure"))?;
-        match api.dispatch(request) {
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dispatched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            api.dispatch(request)
+        }));
+        let response = match dispatched {
+            Ok(response) => response,
+            Err(_) => {
+                return Err(ApiError::failed(
+                    "the editor hit an internal failure on that request; the app is still usable",
+                ));
+            }
+        };
+        match response {
             Response::Result(reply) => serde_json::to_value(&reply)
                 .map_err(|error| ApiError::failed(format!("the reply did not encode: {error}"))),
             Response::Error(error) => Err(error),
