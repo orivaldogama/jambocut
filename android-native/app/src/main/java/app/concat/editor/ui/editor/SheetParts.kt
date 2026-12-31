@@ -80,9 +80,9 @@ fun ModelPicker(
             val picked = model.id == selected
             val downloading = downloads[model.id]
             Column(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
                     .background(if (picked) Palette.raised else Palette.surface)
-                    .border(if (picked) 1.5.dp else 0.dp, if (picked) Palette.accent else Palette.surface, RoundedCornerShape(10.dp))
+                    .border(if (picked) 1.5.dp else 0.dp, if (picked) Palette.accent else Palette.surface, RoundedCornerShape(4.dp))
                     .clickable(enabled = model.downloaded) { onSelect(model) }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
             ) {

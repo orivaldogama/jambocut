@@ -100,6 +100,28 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                 ExportState.Idle -> {
                     Text(stringResource(R.string.common_export), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                     val view = editor.view
+                    // The format belongs to this project: shown here,
+                    // changed here, nowhere else.
+                    if (view != null) {
+                        ExportLabel(stringResource(R.string.phoneProjects_format))
+                        Text(
+                            "${view.width}×${view.height}",
+                            color = Palette.muted, fontSize = 12.sp,
+                        )
+                        ExportChips(
+                            app.concat.editor.agent.ProjectFormats.all,
+                            app.concat.editor.agent.ProjectFormats.bySize(view.width, view.height),
+                            { format ->
+                                val preset = app.concat.editor.agent.SocialPresets.all
+                                    .firstOrNull { it.id == format.id }
+                                if (preset != null) {
+                                    stringResource(preset.labelRes)
+                                } else {
+                                    stringResource(R.string.phoneAgent_presetYoutube)
+                                } + " " + format.aspectLabel
+                            },
+                        ) { format -> model.setAspect(format.width, format.height) }
+                    }
                     ExportLabel(stringResource(R.string.export_resolution))
                     ExportChips(EXPORT_SIDES.map { it.first }, choice.shortSide, { side -> EXPORT_SIDES.first { it.first == side }.second }) {
                         choice = choice.copy(shortSide = it)
@@ -151,7 +173,7 @@ private fun ExportLabel(text: String) = Text(text, color = Palette.muted, fontSi
 
 /** One row of choices, scrolling sideways on a narrow phone. */
 @Composable
-private fun <T> ExportChips(options: List<T>, chosen: T, label: @Composable (T) -> String, onChoose: (T) -> Unit) {
+private fun <T> ExportChips(options: List<T>, chosen: T?, label: @Composable (T) -> String, onChoose: (T) -> Unit) {
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (option in options) {
             FilterChip(selected = option == chosen, onClick = { onChoose(option) }, label = { Text(label(option)) })

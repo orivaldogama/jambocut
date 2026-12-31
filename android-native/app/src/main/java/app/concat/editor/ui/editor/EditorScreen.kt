@@ -106,13 +106,21 @@ import app.concat.editor.ui.theme.Dimens
 import app.concat.editor.ui.theme.Motion
 import app.concat.editor.ui.theme.Radii
 import app.concat.editor.ui.theme.Spacing
+import app.concat.editor.ui.ChatArrangement
+import app.concat.editor.ui.chatArrangement
+import app.concat.editor.ui.windowClass
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.material3.AlertDialog
 import kotlinx.coroutines.delay
 
 /** Which row of tools shows when nothing is selected. */
 private enum class Menu { Root, Audio, Text }
 
 /** A tool's options, open above the toolbar. */
-private enum class Panel { Speed, Volume, Opacity, Fade, Crop, Mask, Animation, TextNew, TextEdit, Effects, Filters, Transitions, Aspect, Background, Captions, Speech, Voiceover, Stickers, Cover, Social, Agent, Assets }
+private enum class Panel { Speed, Volume, Opacity, Fade, Crop, Mask, Animation, TextNew, TextEdit, Effects, Filters, Transitions, Aspect, Background, Captions, Speech, Voiceover, Stickers, Cover, Social, Assets }
 
 /** The panels that belong to the selected clip, closed when it is let go. */
 private val CLIP_PANELS = setOf(Panel.Speed, Panel.Volume, Panel.Opacity, Panel.Fade, Panel.Crop, Panel.Mask, Panel.Animation, Panel.TextEdit, Panel.Effects, Panel.Filters)
@@ -173,6 +181,10 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     var socialPreset by remember { mutableStateOf(SocialPresets.all.first()) }
     var socialGuides by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
+    var allTools by remember { mutableStateOf(false) }
+    // The project agent: one chat, floating over the editor; every
+    // tool it runs refreshes the timeline and preview at once.
+    val agent = rememberAgentChat(path) { model.refreshAfterAgentEdit() }
     var fullscreen by remember { mutableStateOf(false) }
     var inlineEdit by remember { mutableStateOf<String?>(null) }
 
@@ -192,6 +204,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     }
     BackHandler {
         when {
+            agent.visible -> agent.hide()
             inlineEdit != null -> inlineEdit = null
             fullscreen -> fullscreen = false
             panel != null -> panel = null
@@ -247,6 +260,40 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
         if (selected == null && panel in CLIP_PANELS) panel = null
         if (selected != null && panel == Panel.TextNew) panel = null
     }
+
+            val tools = toolsFor(
+                selected = selected,
+                menu = menu,
+                mainTrackId = mainTrackId,
+                panel = panel,
+                actions = ToolActions(
+                    openPanel = { panel = if (panel == it) null else it },
+                    setMenu = { menu = it },
+                    deselect = {
+                        model.select(null)
+                        panel = null
+                    },
+                    addMedia = ::addMedia,
+                    addOverlay = { pickOverlay.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                    addAudio = { pickAudio.launch(arrayOf("audio/*")) },
+                    replace = { sound ->
+                        if (sound) pickReplacementSound.launch(arrayOf("audio/*"))
+                        else pickReplacement.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                    },
+                    reversing = ui.reversing,
+                    view = view,
+                    selectMain = { model.selectAtPlayhead(mainTrackId) },
+                    split = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        model.split()
+                    },
+                    catalogue = { shelf, adjust ->
+                        catalogueAdjust = adjust
+                        catalogueShelf = shelf
+                    },
+                    model = model,
+                ),
+            )
 
     Box(Modifier.fillMaxSize().background(ConcatColors.page).safeDrawingPadding()) {
         val imeVisible = WindowInsets.isImeVisible
@@ -431,7 +478,6 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                     onCoverReset = if (view?.cover != null) model::resetCover else null,
                                     onClose = close,
                                 )
-                                Panel.Agent -> AgentChatPanel(path, close)
                                 Panel.Assets -> AssetsPanel(path, model, close)
                                 Panel.Stickers -> StickersPanel(ui.stickers, { card -> model.addSticker(card, stickerName(application, card)) }, close)
                                 Panel.Captions -> CaptionsSheet(captions, model, preferClip = selected?.id, onDismiss = close)
@@ -444,44 +490,39 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 }
             },
             tools = {
-                    val tools = toolsFor(
-                        selected = selected,
-                        menu = menu,
-                        mainTrackId = mainTrackId,
-                        panel = panel,
-                        actions = ToolActions(
-                            openPanel = { panel = if (panel == it) null else it },
-                            setMenu = { menu = it },
-                            deselect = {
-                                model.select(null)
-                                panel = null
-                            },
-                            addMedia = ::addMedia,
-                            addOverlay = { pickOverlay.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
-                            addAudio = { pickAudio.launch(arrayOf("audio/*")) },
-                            replace = { sound ->
-                                if (sound) pickReplacementSound.launch(arrayOf("audio/*"))
-                                else pickReplacement.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                            },
-                            reversing = ui.reversing,
-                            view = view,
-                            selectMain = { model.selectAtPlayhead(mainTrackId) },
-                            split = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                model.split()
-                            },
-                            catalogue = { shelf, adjust ->
-                                catalogueAdjust = adjust
-                                catalogueShelf = shelf
-                            },
-                            model = model,
-                        ),
-                    )
-                    Toolbar(tools, key = "${selected?.kind}-${selected != null}-$menu")
+                    Toolbar(tools, key = "${selected?.kind}-${selected != null}-$menu", onAll = { allTools = true })
             },
         )
+        // The agent floats over the editor: icon button and toasts
+        // while hidden, a modal (phone) or side panel (tablet and
+        // wider) while open, video and timeline always in view.
+        val arrangement = chatArrangement(
+            windowClass(LocalConfiguration.current.screenWidthDp),
+        )
+        if (agent.visible) {
+            Box(
+                Modifier.fillMaxSize().padding(12.dp),
+                contentAlignment = if (arrangement == ChatArrangement.SidePanel) {
+                    Alignment.CenterEnd
+                } else {
+                    Alignment.BottomCenter
+                },
+            ) {
+                AgentChatSurface(agent, sidePanel = arrangement == ChatArrangement.SidePanel)
+            }
+        }
+        if (!fullscreen) {
+            AgentFab(
+                agent,
+                Modifier.align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = Dimens.toolbar + 16.dp),
+            )
+        }
     }
 
+    if (allTools) {
+        AllToolsDialog(tools.filter { it.label.isNotEmpty() }) { allTools = false }
+    }
     catalogueShelf?.let { shelf ->
         CatalogueSheet(shelf, catalogue, model, catalogueAdjust, onDismiss = { catalogueShelf = null })
     }
@@ -686,7 +727,7 @@ private fun Transport(
 }
 
 @Composable
-private fun Toolbar(tools: List<Tool>, key: String) {
+private fun Toolbar(tools: List<Tool>, key: String, onAll: () -> Unit) {
     Box(Modifier.fillMaxWidth().height(Dimens.toolbar).background(ConcatColors.launchPanel)) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(ConcatColors.line))
         // Keyed by what is selected, not by the tools' states, so a tool
@@ -712,7 +753,64 @@ private fun Toolbar(tools: List<Tool>, key: String) {
                 }
             }
         }
+        // Every manual tool at once, for whoever does not want to scroll.
+        Box(
+            Modifier.align(Alignment.CenterEnd).padding(end = Spacing.sm)
+                .clip(RoundedCornerShape(4.dp)).background(ConcatColors.accentSoft)
+                .border(1.dp, ConcatColors.accent, RoundedCornerShape(4.dp))
+                .clickable(onClickLabel = stringResource(R.string.phoneEditor_allTools), onClick = onAll)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+        ) {
+            Text(
+                stringResource(R.string.phoneEditor_allTools),
+                style = ConcatType.label, color = ConcatColors.accent,
+            )
+        }
     }
+}
+
+/** All manual tools as a grid; choosing one runs it and closes. */
+@Composable
+private fun AllToolsDialog(tools: List<Tool>, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.phoneEditor_allTools), style = ConcatType.title) },
+        text = {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(4),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
+                verticalArrangement = Arrangement.spacedBy(Spacing.sm),
+            ) {
+                gridItems(tools) { tool ->
+                    Column(
+                        Modifier.clip(RoundedCornerShape(4.dp))
+                            .background(if (tool.active) ConcatColors.accentSoft else ConcatColors.raised)
+                            .clickable(enabled = tool.enabled) {
+                                onDismiss()
+                                tool.onClick()
+                            }
+                            .padding(vertical = 10.dp, horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        ConcatIcon(tool.icon, size = 22.dp)
+                        Text(
+                            tool.label, style = ConcatType.caption,
+                            color = ConcatColors.fg, maxLines = 2,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            androidx.compose.material3.TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.common_cancel))
+            }
+        },
+    )
 }
 
 private class ToolActions(
@@ -761,7 +859,6 @@ private fun toolsFor(selected: Clip?, menu: Menu, mainTrackId: String?, panel: P
                 Tool(ConcatIcons.Fit, stringResource(R.string.phoneEditor_aspect), active = panel == Panel.Aspect, onClick = open(Panel.Aspect)),
                 Tool(ConcatIcons.Slot, stringResource(R.string.clipInspector_background), active = panel == Panel.Background, onClick = open(Panel.Background)),
                 Tool(ConcatIcons.Frame, stringResource(R.string.phoneAgent_socialTool), active = panel == Panel.Social, onClick = open(Panel.Social)),
-                Tool(ConcatIcons.Wand, stringResource(R.string.phoneAi_tool), active = panel == Panel.Agent, onClick = open(Panel.Agent)),
                 Tool(ConcatIcons.Image, stringResource(R.string.phoneAssets_tool), active = panel == Panel.Assets, onClick = open(Panel.Assets)),
                 Tool(ConcatIcons.Sliders, stringResource(R.string.common_adjust)) {
                     a.selectMain()
@@ -890,7 +987,7 @@ private fun SlowerPreviewNote(modifier: Modifier) {
         stringResource(R.string.phoneEditor_slowerPreview),
         modifier = modifier
             .padding(6.dp)
-            .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+            .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp))
             .padding(horizontal = 8.dp, vertical = 4.dp),
         style = ConcatType.caption,
         color = ConcatColors.fgMuted,

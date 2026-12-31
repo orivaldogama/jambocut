@@ -235,7 +235,7 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
 /** The microphone's level, as a bar that fills: green, amber near the top, red at it. */
 @Composable
 private fun LevelMeter(level: Float) {
-    Box(Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(7.dp)).background(Palette.raised)) {
+    Box(Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(4.dp)).background(Palette.raised)) {
         // Amplitude is linear; a square root reads more like loudness.
         val shown = kotlin.math.sqrt(level.toDouble()).toFloat().coerceIn(0f, 1f)
         val colour = when {

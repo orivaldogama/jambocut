@@ -259,6 +259,13 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     fun edit(label: String, body: suspend () -> ProjectView?) = change(label, body)
 
     /**
+     * The agent edited through the tool catalogue, outside this
+     * model's edits: read the project back so the timeline and the
+     * preview show it at once, while the chat may even be hidden.
+     */
+    fun refreshAfterAgentEdit() = change("agent") { api.get(path) }
+
+    /**
      * A clip dragged to [start] on [target]: `moveClips`, or onto a new lane
      * `moveClipsToNewTrack`, which makes the lane and moves the clip in one
      * undo step.

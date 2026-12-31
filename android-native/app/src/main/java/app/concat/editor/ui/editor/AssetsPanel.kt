@@ -124,7 +124,7 @@ fun AssetsPanel(projectPath: String, model: EditorViewModel, onClose: () -> Unit
     }
 
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
             .background(Palette.surface).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -187,7 +187,7 @@ fun AssetsPanel(projectPath: String, model: EditorViewModel, onClose: () -> Unit
             ) {
                 items(results, key = { "${it.source}:${it.id}:${it.downloadUrl}" }) { item ->
                     Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
                             .background(Palette.raised).padding(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -279,7 +279,7 @@ private fun AssetThumb(url: String?) {
     }
     Box(
         Modifier.size(width = 64.dp, height = 48.dp)
-            .clip(RoundedCornerShape(6.dp)).background(Palette.surface),
+            .clip(RoundedCornerShape(4.dp)).background(Palette.surface),
     ) {
         bitmap?.let {
             Image(

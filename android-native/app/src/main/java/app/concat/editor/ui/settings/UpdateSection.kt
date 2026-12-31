@@ -64,7 +64,7 @@ fun UpdateSection() {
     LaunchedEffect(Unit) { verify() }
 
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.surface).padding(12.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)).background(Palette.surface).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(

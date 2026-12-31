@@ -192,10 +192,10 @@ fun TemplatesSheet(onDismiss: () -> Unit, onOpen: (String) -> Unit, model: Templ
 @Composable
 private fun TemplateTile(template: TemplateCard, enabled: Boolean, onUse: () -> Unit) {
     val poster = remember(template.poster) { template.poster?.let { BitmapFactory.decodeFile(it)?.asImageBitmap() } }
-    Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onUse)) {
+    Column(Modifier.clip(RoundedCornerShape(4.dp)).clickable(enabled = enabled, onClick = onUse)) {
         val ratio = if (template.width > 0 && template.height > 0) template.width.toFloat() / template.height else 9f / 16f
-        val frame = Modifier.fillMaxWidth().aspectRatio(ratio.coerceIn(0.5f, 1.8f)).clip(RoundedCornerShape(12.dp))
-            .border(1.dp, ConcatColors.line, RoundedCornerShape(12.dp))
+        val frame = Modifier.fillMaxWidth().aspectRatio(ratio.coerceIn(0.5f, 1.8f)).clip(RoundedCornerShape(4.dp))
+            .border(1.dp, ConcatColors.line, RoundedCornerShape(4.dp))
         if (poster != null) {
             Image(poster, contentDescription = null, modifier = frame, contentScale = ContentScale.Crop)
         } else {

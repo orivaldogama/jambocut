@@ -93,7 +93,7 @@ fun AccentButton(
     Row(
         modifier
             .height(height)
-            .clip(RoundedCornerShape(height / 2))
+            .clip(RoundedCornerShape(4.dp))
             .background(if (enabled) ConcatColors.accent else ConcatColors.raised)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = Spacing.lg),
@@ -115,7 +115,7 @@ fun GhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
     Row(
         modifier
             .height(height)
-            .clip(RoundedCornerShape(height / 2))
+            .clip(RoundedCornerShape(4.dp))
             .background(ConcatColors.raised)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = Spacing.lg)
@@ -134,7 +134,7 @@ fun GhostButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
 /** A choice among a few: lime outline and text when picked. */
 @Composable
 fun ChoiceChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(4.dp)
     Box(
         modifier
             .height(32.dp)
