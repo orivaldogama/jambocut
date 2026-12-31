@@ -104,6 +104,10 @@ dependencies {
     // JVM unit tests (src/test): the provider model lists and the key
     // flow, pure logic with no Android in it.
     testImplementation("junit:junit:4.13.2")
+    // The pure-logic tests parse provider JSON; on the JVM the
+    // android.jar org.json is a stub that throws, so the real
+    // library rides along for tests only (the app uses Android's).
+    testImplementation("org.json:json:20240303")
 }
 
 // The unit tests gate the APK: CI builds assembleRelease on every pull
