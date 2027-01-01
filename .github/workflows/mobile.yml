@@ -3,7 +3,7 @@ name: Build for phones
 # Builds Concat for Android and uploads the app, named like the desktop
 # bundles from build-app.yml:
 #
-#   Android  arm64  -> Concat-<version>-android-arm64.apk
+#   Android  arm64  -> JamboCut-<version>-android-arm64.apk
 #
 # Reusable, the way build-app.yml is: release.yml calls it on every tag,
 # so a release carries the phone beside the desktops. Pull requests build
@@ -289,7 +289,7 @@ jobs:
       # what a trace's offsets are looked up in, by the BuildId the trace
       # names, which the APK's copy shares. The APK's own copy is checked
       # for having no debug sections, so they never make the download
-      # larger. Not "Concat-*", so a release never publishes it.
+      # larger. Not "JamboCut-*", so a release never publishes it.
       - name: Keep the engine's symbols
         if: matrix.ship
         env:
@@ -326,7 +326,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.ship
         with:
-          name: symbols-concat-${{ steps.version.outputs.version }}-${{ matrix.target }}
+          name: symbols-jambocut-${{ steps.version.outputs.version }}-${{ matrix.target }}
           path: symbols/*
           retention-days: 90
           if-no-files-found: error
@@ -357,24 +357,24 @@ jobs:
         run: |
           set -euo pipefail
           mkdir stage
-          cp "$APK" "stage/Concat-$VERSION-android-${{ matrix.abi }}.apk"
+          cp "$APK" "stage/JamboCut-$VERSION-android-${{ matrix.abi }}.apk"
           ls -l stage
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          # Concat-* is what a release publishes; the emulator's APK is
+          # JamboCut-* is what a release publishes; the emulator's APK is
           # named so it never is.
-          name: ${{ matrix.ship && 'Concat-android-arm64' || 'smoke-apk-android-x86_64' }}
+          name: ${{ matrix.ship && 'JamboCut-android-arm64' || 'jambocut-smoke-apk-android-x86_64' }}
           path: stage/*
           if-no-files-found: error
 
       # The engine's library and Kotlin bindings, so the app can be worked
       # on with Gradle alone on a machine too slow to build the engine for
-      # a phone (android-native/README.md). Not "Concat-*": never published.
+      # a phone (android-native/README.md). Not "JamboCut-*": never published.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.ship
         with:
-          name: concat-native-android-arm64
+          name: jambocut-native-android-arm64
           path: |
             android-native/app/src/main/jniLibs/arm64-v8a/*.so
             android-native/app/src/main/java/uniffi/**
@@ -404,7 +404,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10
         with:
-          name: smoke-apk-android-x86_64
+          name: jambocut-smoke-apk-android-x86_64
           path: apk
 
       # The emulator needs KVM, which the runner has but only root may
@@ -443,14 +443,14 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -camera-back none -camera-front none
           disable-animations: true
           script: |
-            scripts/ci/smoke-android.sh --out smoke-android --wait 60 apk/Concat-*.apk
-            scripts/ci/smoke-android.sh --out smoke-android/export --no-install --export src/crates/concat-media/fixtures/picture-starts-late.mov apk/Concat-*.apk
+            scripts/ci/smoke-android.sh --out smoke-android --wait 60 apk/JamboCut-*.apk
+            scripts/ci/smoke-android.sh --out smoke-android/export --no-install --export src/crates/concat-media/fixtures/picture-starts-late.mov apk/JamboCut-*.apk
 
       # The log, the screenshot and the rest, pass or fail.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         timeout-minutes: 10
         with:
-          name: smoke-android-api${{ matrix.api }}
+          name: jambocut-smoke-android-api${{ matrix.api }}
           path: smoke-android/
           if-no-files-found: warn
