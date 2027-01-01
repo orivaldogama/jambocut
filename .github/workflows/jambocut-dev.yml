@@ -1,0 +1,12 @@
+name: JamboCut Dev
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    uses: ./.github/workflows/mobile.yml
+    with:
+      sign: true
+      jambocut_build: ${{ github.run_number }}
+    secrets: inherit
