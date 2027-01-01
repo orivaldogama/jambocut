@@ -9,4 +9,5 @@ jobs:
     with:
       sign: true
       jambocut_build: ${{ github.run_number }}
+      jambocut_sign_later: 'true'
     secrets: inherit
