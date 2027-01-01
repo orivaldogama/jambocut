@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: Concat-android-arm64
+          name: JamboCut-android-arm64
           path: apk
       - name: Create the release
         env:
@@ -32,7 +32,7 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' src/Cargo.toml | head -1)
           tag="v$version-agent.$GITHUB_RUN_NUMBER"
           asset="JamboCut-$tag-android-arm64.apk"
-          cp apk/Concat-*-android-arm64.apk "$asset"
+          cp apk/JamboCut-*-android-arm64.apk "$asset"
           gh release create "$tag" "$asset" \
             --title "JamboCut $version (build $GITHUB_RUN_NUMBER)" \
             --notes "Atualização do JamboCut. Instale por cima da versão atual; seus projetos ficam."
