@@ -51,8 +51,13 @@ import app.concat.editor.agent.AssetKind
 import app.concat.editor.agent.AssetsClient
 import app.concat.editor.agent.ProviderStore
 import app.concat.editor.concat
+import app.concat.editor.ui.Generation
 import app.concat.editor.ui.Palette
+import app.concat.editor.ui.ProjectUiState
+import app.concat.editor.ui.errorCause
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -69,9 +74,16 @@ fun AssetsPanel(projectPath: String, model: EditorViewModel, onClose: () -> Unit
     val context = LocalContext.current
     val app = context.concat
     val store = remember { ProviderStore(context) }
+    val uiState = remember { ProjectUiState(context) }
     val scope = rememberCoroutineScope()
-    var kind by remember { mutableStateOf(AssetKind.Audio) }
-    var query by remember { mutableStateOf("") }
+    // The query and tab are the project's own, kept across panels and launches.
+    var kind by remember {
+        mutableStateOf(
+            AssetKind.entries.firstOrNull { it.name == uiState.assetsKind(projectPath) }
+                ?: AssetKind.Audio,
+        )
+    }
+    var query by remember { mutableStateOf(uiState.assetsQuery(projectPath)) }
     val results = remember { mutableStateListOf<AssetItem>() }
     var searched by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
@@ -86,39 +98,67 @@ fun AssetsPanel(projectPath: String, model: EditorViewModel, onClose: () -> Unit
     val downloadErrorText = stringResource(R.string.phoneAssets_downloadError)
     val addLabel = stringResource(R.string.phoneAssets_add)
 
+    val generation = remember { Generation() }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+
+    fun chooseKind(next: AssetKind) {
+        if (next == kind) return
+        // Another tab is another search: the old tab's results, status
+        // and in-flight reply do not carry over.
+        generation.invalidate()
+        searchJob?.cancel()
+        searchJob = null
+        kind = next
+        uiState.setAssetsKind(projectPath, next.name)
+        results.clear()
+        searched = false
+        searching = false
+        status = null
+    }
+
     fun search() {
         val text = query.trim()
         if (text.isEmpty() || searching) return
+        val searchedKind = kind
+        val turn = generation.current
         searching = true
         status = null
-        scope.launch {
+        searchJob = scope.launch {
             val found = mutableListOf<AssetItem>()
             var failure: String? = null
-            withContext(Dispatchers.IO) {
-                if (kind != AssetKind.Video) {
-                    runCatching { AssetsClient.searchOpenverse(kind, text) }
-                        .onSuccess { found += it }
-                        .onFailure { failure = it.message }
-                }
-                if (kind != AssetKind.Audio) {
-                    val key = store.pixabayKey()
-                    if (!key.isNullOrBlank()) {
-                        runCatching {
-                            AssetsClient.searchPixabay(kind, text, key, context.cacheDir)
-                        }.onSuccess { found += it }
-                            .onFailure { if (failure == null) failure = it.message }
+            try {
+                withContext(Dispatchers.IO) {
+                    if (searchedKind != AssetKind.Video) {
+                        runCatching { AssetsClient.searchOpenverse(searchedKind, text) }
+                            .onSuccess { found += it }
+                            .onFailure { failure = errorCause(it, searchErrorText.format("").trim()) }
+                    }
+                    if (searchedKind != AssetKind.Audio) {
+                        val key = store.pixabayKey()
+                        if (!key.isNullOrBlank()) {
+                            runCatching {
+                                AssetsClient.searchPixabay(searchedKind, text, key, context.cacheDir)
+                            }.onSuccess { found += it }
+                                .onFailure {
+                                    if (failure == null) {
+                                        failure = errorCause(it, searchErrorText.format("").trim())
+                                    }
+                                }
+                        }
                     }
                 }
+            } catch (error: CancellationException) {
+                throw error
             }
+            if (!generation.isCurrent(turn)) return@launch
             results.clear()
             results += found
             searched = true
             searching = false
             status = when {
-                found.isEmpty() && failure != null -> searchErrorText.format(failure)
-                found.isEmpty() -> noResultsText
-                failure != null -> searchErrorText.format(failure)
-                else -> null
+                found.isNotEmpty() && failure == null -> null
+                found.isEmpty() && failure == null -> noResultsText
+                else -> failure
             }
         }
     }
@@ -141,17 +181,17 @@ fun AssetsPanel(projectPath: String, model: EditorViewModel, onClose: () -> Unit
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             FilterChip(
                 selected = kind == AssetKind.Audio,
-                onClick = { kind = AssetKind.Audio },
+                onClick = { chooseKind(AssetKind.Audio) },
                 label = { Text(stringResource(R.string.phoneAssets_tabAudio)) },
             )
             FilterChip(
                 selected = kind == AssetKind.Image,
-                onClick = { kind = AssetKind.Image },
+                onClick = { chooseKind(AssetKind.Image) },
                 label = { Text(stringResource(R.string.phoneAssets_tabImages)) },
             )
             FilterChip(
                 selected = kind == AssetKind.Video,
-                onClick = { kind = AssetKind.Video },
+                onClick = { chooseKind(AssetKind.Video) },
                 label = { Text(stringResource(R.string.phoneAssets_tabVideos)) },
             )
         }
@@ -164,7 +204,10 @@ fun AssetsPanel(projectPath: String, model: EditorViewModel, onClose: () -> Unit
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = query,
-                onValueChange = { query = it },
+                onValueChange = {
+                    query = it
+                    uiState.setAssetsQuery(projectPath, it)
+                },
                 modifier = Modifier.weight(1f),
                 singleLine = true,
                 placeholder = { Text(stringResource(R.string.phoneAssets_searchPlaceholder)) },
@@ -213,19 +256,32 @@ fun AssetsPanel(projectPath: String, model: EditorViewModel, onClose: () -> Unit
                                 scope.launch {
                                     try {
                                         val file = withContext(Dispatchers.IO) {
-                                            val downloaded = AssetsClient.download(item, app.mediaDir)
-                                            AssetCredits.record(projectPath, item, downloaded.name)
-                                            downloaded
+                                            AssetsClient.download(item, app.mediaDir)
                                         }
+                                        // "Added" and the credit only once
+                                        // the file is on the timeline.
                                         model.placeFile(
                                             file.absolutePath,
                                             audio = item.kind == AssetKind.Audio,
                                             label = addLabel,
-                                        )
-                                        status = addedText.format(item.title)
+                                        ) { landed, cause ->
+                                            if (landed) {
+                                                AssetCredits.record(projectPath, item, file.name)
+                                                status = addedText.format(item.title)
+                                            } else {
+                                                status = downloadErrorText.format(
+                                                    cause ?: downloadErrorText.format("").trim(),
+                                                )
+                                            }
+                                            adding = null
+                                        }
+                                    } catch (error: CancellationException) {
+                                        adding = null
+                                        throw error
                                     } catch (error: Exception) {
-                                        status = downloadErrorText.format(error.message ?: "")
-                                    } finally {
+                                        status = downloadErrorText.format(
+                                            errorCause(error, downloadErrorText.format("").trim()),
+                                        )
                                         adding = null
                                     }
                                 }

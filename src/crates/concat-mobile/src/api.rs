@@ -87,15 +87,29 @@ pub fn set_keep_awake(hook: Box<dyn KeepAwake>) {
 #[derive(uniffi::Object)]
 pub struct EditorApi {
     api: Arc<Mutex<Api>>,
+    /// The MCP backend over the same API, attached once with the app's
+    /// write roots and cloned per message (cloning takes no lock, so
+    /// `ping`/`tools/list` never wait behind a long dispatch).
+    shared: concat_mcp::Shared,
+    /// The MCP session state - cancellations - shared by every message
+    /// the remote-control server carries, however it carries them.
+    session: concat_mcp::protocol::Session,
 }
 
 #[uniffi::export]
 impl EditorApi {
     /// The API over the app's own folders: `config_dir` for settings,
     /// recents and templates, `data_dir` for models and caches. Events go
-    /// to `events`.
+    /// to `events`. `write_roots` are the folders anything here may write
+    /// under - the app's files, cache and projects folders - for the app
+    /// and for an MCP agent alike; a write outside them is refused.
     #[uniffi::constructor]
-    pub fn new(config_dir: String, data_dir: String, events: Box<dyn ApiEvents>) -> Arc<Self> {
+    pub fn new(
+        config_dir: String,
+        data_dir: String,
+        write_roots: Vec<String>,
+        events: Box<dyn ApiEvents>,
+    ) -> Arc<Self> {
         let events: Arc<dyn ApiEvents> = Arc::from(events);
         let sink: concat_api::EventSink =
             Arc::new(move |event| match serde_json::to_string(&event) {
@@ -110,8 +124,15 @@ impl EditorApi {
         // phone's MediaCodec, which takes files its CPU would not.
         #[cfg(target_os = "android")]
         concat_media::set_hardware_decode(true);
+        let api = Arc::new(Mutex::new(Api::with_dirs(dirs, sink)));
+        let shared = concat_mcp::Shared::attach(
+            Arc::clone(&api),
+            write_roots.into_iter().map(Into::into).collect(),
+        );
         Arc::new(EditorApi {
-            api: Arc::new(Mutex::new(Api::with_dirs(dirs, sink))),
+            api,
+            shared,
+            session: concat_mcp::protocol::Session::default(),
         })
     }
 
@@ -129,8 +150,9 @@ impl EditorApi {
     /// thread. The tools are the desktop's, schemas and all: nothing
     /// about an edit is decided in Kotlin.
     pub fn mcp_call(&self, message: String) -> String {
-        let backend = concat_mcp::Shared::new(Arc::clone(&self.api));
-        concat_mcp::protocol::handle_one(&message, Box::new(backend)).unwrap_or_default()
+        self.session
+            .handle_one(&message, Box::new(self.shared.clone()))
+            .unwrap_or_default()
     }
 
     /// [`EditorApi::mcp_call`], with every message the server writes
@@ -141,10 +163,10 @@ impl EditorApi {
     /// call it off the main thread.
     pub fn mcp_call_streaming(&self, message: String, events: Box<dyn McpEvents>) -> String {
         let events: Arc<dyn McpEvents> = Arc::from(events);
-        let backend = concat_mcp::Shared::new(Arc::clone(&self.api));
         let on_message = move |line: &str| events.event(line.to_owned());
         let reply =
-            concat_mcp::protocol::handle_one_streaming(&message, Box::new(backend), on_message);
+            self.session
+                .handle_one_streaming(&message, Box::new(self.shared.clone()), on_message);
         reply.unwrap_or_default()
     }
 
@@ -173,6 +195,21 @@ fn call_with(api: &Mutex<Api>, request: &str) -> String {
         .get("path")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // A creating request names no folder; the folder it makes is
+    // `location` + the folder name of `name`, as the host makes it.
+    let created_in = match (
+        request.get("method").and_then(Value::as_str),
+        request.get("location").and_then(Value::as_str),
+        request.get("name").and_then(Value::as_str),
+    ) {
+        (Some("project.create" | "template.instantiate"), Some(location), Some(name)) => Some(
+            std::path::Path::new(location)
+                .join(concat_host::projects::folder_name(name))
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        _ => None,
+    };
     let request: Request = match serde_json::from_value(request) {
         Ok(request) => request,
         Err(error) => {
@@ -196,9 +233,25 @@ fn call_with(api: &Mutex<Api>, request: &str) -> String {
     };
     match response {
         Response::Result(Reply::View(view)) => {
-            let session = path.as_deref().and_then(|path| api.open_session(path).ok());
-            // A request that names no folder (`project.create`) has its
-            // document read back from the view.
+            // The folder this view is of, named in the reply so the app
+            // never has to guess it from recents - a guess another
+            // creation could win. Read under this same lock, so nothing
+            // races it.
+            let folder = path
+                .as_deref()
+                .or(created_in.as_deref())
+                .and_then(|folder| {
+                    api.open_session(folder)
+                        .map(|session| session.path().to_owned())
+                        .ok()
+                        .or_else(|| path.clone())
+                });
+            let Some(folder) = folder else {
+                return refused(ApiError::failed(
+                    "the project was made but its folder could not be named",
+                ));
+            };
+            let session = api.open_session(&folder).ok();
             let document = match session {
                 Some(session) => session.document(),
                 None => match view.document() {
@@ -206,7 +259,18 @@ fn call_with(api: &Mutex<Api>, request: &str) -> String {
                     Err(why) => return written(&crate::view::unread(why)),
                 },
             };
-            crate::view::reply(&view, &document).to_string()
+            // Making the phone's view is this crate's work, after the
+            // dispatch's own guard: a panic in it is an error reply, not
+            // the process's end across the FFI boundary.
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::view::reply(&view, &document, &folder)
+            }));
+            match made {
+                Ok(reply) => reply.to_string(),
+                Err(_) => refused(ApiError::failed(
+                    "the project could not be shown; the edit stands and the app is still usable",
+                )),
+            }
         }
         response => written(&response),
     }
@@ -332,6 +396,55 @@ mod tests {
         let reply: serde_json::Value =
             serde_json::from_str(&call_with(&api, r#"{"method":"version"}"#)).expect("JSON");
         assert!(reply.get("result").is_some(), "{reply}");
+    }
+
+    #[test]
+    fn creating_a_project_answers_with_its_folder() {
+        // The app opens what it just made by the reply's `path`, not by
+        // racing recents against whatever else created a project since.
+        let (api, dir) = api();
+        let (created, path) = create(&api, &dir);
+        assert_eq!(created["path"], json!(path), "{created}");
+        assert!(std::path::Path::new(&path).is_dir());
+        // And every other view names its folder too.
+        let got = result(&api, json!({ "method": "project.get", "path": path }));
+        assert_eq!(got["path"], json!(path));
+    }
+
+    #[test]
+    fn mcp_writes_stay_under_the_app_roots() {
+        struct Silent;
+        impl ApiEvents for Silent {
+            fn event(&self, _json: String) {}
+        }
+        let dir = tempfile_dir::Dir::new();
+        let inside = dir.path().join("projects");
+        let outside = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&inside).expect("inside");
+        std::fs::create_dir_all(&outside).expect("outside");
+        let editor = EditorApi::new(
+            dir.path().join("config").to_string_lossy().into_owned(),
+            dir.path().join("data").to_string_lossy().into_owned(),
+            vec![inside.to_string_lossy().into_owned()],
+            Box::new(Silent),
+        );
+        let call = |location: &std::path::Path| {
+            let message = json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "project_create", "arguments": {
+                    "location": location, "name": "Agent",
+                } },
+            });
+            let reply: Value =
+                serde_json::from_str(&editor.mcp_call(message.to_string())).expect("JSON");
+            reply["result"]["isError"] == json!(true)
+        };
+        assert!(
+            call(&outside),
+            "an MCP write outside the roots went through"
+        );
+        assert!(!outside.join("Agent").exists());
+        assert!(!call(&inside), "an MCP write under the roots was refused");
     }
 
     #[test]

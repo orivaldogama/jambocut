@@ -66,7 +66,12 @@ sealed interface VoiceoverState {
     data class Recording(val elapsed: Double, val level: Float) : VoiceoverState
 }
 
-data class VoiceoverUi(val state: VoiceoverState = VoiceoverState.Idle, val error: String? = null)
+data class VoiceoverUi(
+    val state: VoiceoverState = VoiceoverState.Idle,
+    val error: String? = null,
+    /** The take is being placed; the sheet confirms only once it lands. */
+    val placing: Boolean = false,
+)
 
 /**
  * A voiceover from the microphone: a count-in of 3-2-1, then AAC in an
@@ -128,10 +133,42 @@ class VoiceoverViewModel(application: Application) : AndroidViewModel(applicatio
     private fun newRecorder(): MediaRecorder =
         if (Build.VERSION.SDK_INT >= 31) MediaRecorder(getApplication<Application>()) else @Suppress("DEPRECATION") MediaRecorder()
 
-    /** Stops and keeps the take: onto the timeline. */
-    fun stop(editor: EditorViewModel) {
-        val take = finish() ?: return
-        editor.placeSound(take.absolutePath, at, getApplication<Application>().getString(R.string.voiceover_title))
+    /** The microphone permission was refused: say so, with the way out. */
+    fun permissionDenied() {
+        _ui.update {
+            it.copy(error = getApplication<Application>().getString(R.string.phoneVoiceover_permissionDenied))
+        }
+    }
+
+    /**
+     * Stops and keeps the take: onto the timeline. [done] runs only
+     * once the take has landed; a failure keeps the sheet up with its
+     * cause, and a take too short to keep says that instead of
+     * closing in silence.
+     */
+    fun stop(editor: EditorViewModel, done: () -> Unit) {
+        if (_ui.value.placing) return
+        val take = finish()
+        if (take == null) {
+            _ui.update {
+                it.copy(error = getApplication<Application>().getString(R.string.phoneVoiceover_nothingRecorded))
+            }
+            return
+        }
+        _ui.update { it.copy(placing = true, error = null) }
+        editor.placeSound(
+            take.absolutePath, at,
+            getApplication<Application>().getString(R.string.voiceover_title),
+        ) { landed, cause ->
+            _ui.update {
+                if (landed) it.copy(placing = false)
+                else it.copy(
+                    placing = false,
+                    error = cause ?: getApplication<Application>().getString(R.string.phoneJobs_didNotWork),
+                )
+            }
+            if (landed) done()
+        }
     }
 
     /** Stops and throws the take (or the count-in) away. */
@@ -176,7 +213,7 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
     val context = LocalContext.current
     val ui by voiceover.ui.collectAsStateWithLifecycle()
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) voiceover.start(editor)
+        if (granted) voiceover.start(editor) else voiceover.permissionDenied()
     }
     fun begin() {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -199,8 +236,12 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
             ui.error?.let { Text(it, color = ConcatColors.warn, fontSize = 12.sp) }
             when (val state = ui.state) {
                 VoiceoverState.Idle -> {
-                    SectionLabel(stringResource(R.string.phoneVoiceover_hint))
-                    Button(onClick = ::begin,
+                    SectionLabel(
+                        stringResource(
+                            if (ui.placing) R.string.phoneCommon_loading else R.string.phoneVoiceover_hint,
+                        ),
+                    )
+                    Button(onClick = ::begin, enabled = !ui.placing,
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF375F)),
                         modifier = Modifier.size(84.dp),
@@ -220,10 +261,9 @@ fun VoiceoverSheet(voiceover: VoiceoverViewModel, editor: EditorViewModel, onDis
                     )
                     LevelMeter(state.level)
                     Button(shape = RoundedCornerShape(4.dp), onClick = {
-                        voiceover.stop(editor)
-                        onDismiss()
-                    }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.phoneVoiceover_stopAndPlace)) }
-                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = voiceover::discard, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.phoneVoiceover_discard)) }
+                        voiceover.stop(editor, onDismiss)
+                    }, enabled = !ui.placing, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.phoneVoiceover_stopAndPlace)) }
+                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = voiceover::discard, enabled = !ui.placing, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.phoneVoiceover_discard)) }
                 }
             }
             Spacer(Modifier.height(4.dp).navigationBarsPadding())

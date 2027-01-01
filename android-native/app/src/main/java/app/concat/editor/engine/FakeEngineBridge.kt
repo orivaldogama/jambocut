@@ -33,7 +33,7 @@ import org.json.JSONObject
 class FakeEngineBridge(context: Context) : EngineBridge {
     override val isFake = true
 
-    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 256, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    private val _events = MutableSharedFlow<String>(replay = 512, extraBufferCapacity = 512, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     override val events: SharedFlow<String> = _events
 
     private val config = File(context.filesDir, "config").apply { mkdirs() }
@@ -487,7 +487,7 @@ class FakeEngineBridge(context: Context) : EngineBridge {
         sessions[request.getString("path")] ?: throw Refusal("notOpen", "${request.getString("path")} is not open")
 
     private fun Session.viewOut(createdId: String? = null): JSONObject {
-        val out = JSONObject(view.toString()).put("canUndo", undo.isNotEmpty()).put("canRedo", redo.isNotEmpty())
+        val out = JSONObject(view.toString()).put("path", path).put("canUndo", undo.isNotEmpty()).put("canRedo", redo.isNotEmpty())
         if (createdId != null) out.put("createdId", createdId)
         return out
     }

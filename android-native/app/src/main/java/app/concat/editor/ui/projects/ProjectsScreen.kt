@@ -17,6 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,6 +75,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.concat.editor.api.ProjectInfo
 import app.concat.editor.concat
+import app.concat.editor.ui.ProjectUiState
+import app.concat.editor.ui.errorCause
 import app.concat.editor.ui.components.ChoiceChip
 import app.concat.editor.ui.components.ConcatIcon
 import app.concat.editor.ui.components.IconAction
@@ -87,6 +90,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -103,6 +107,8 @@ data class ProjectsUi(
     val loading: Boolean = true,
     val message: String? = null,
     val fake: Boolean = false,
+    /** Projects with a rename/duplicate/delete in flight: their actions stay disabled. */
+    val busyPaths: Set<String> = emptySet(),
 )
 
 /** The aspect choices for a new project, as frame sizes. */
@@ -129,8 +135,18 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
                     list.filter { File(it.path).isDirectory }.map { info -> card(info) }
                 }
                 _ui.update { it.copy(projects = cards, loading = false, fake = app.api.engine.isFake) }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                _ui.update { it.copy(loading = false, message = error.message) }
+                _ui.update {
+                    it.copy(
+                        loading = false,
+                        message = errorCause(
+                            error,
+                            getApplication<Application>().getString(R.string.phoneJobs_didNotWork),
+                        ),
+                    )
+                }
             }
         }
     }
@@ -166,6 +182,7 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
     fun create(
         name: String,
         aspect: Aspect,
+        formatId: String? = null,
         onOpen: (String) -> Unit,
         onError: (String) -> Unit = { message ->
             _ui.update { it.copy(message = message) }
@@ -174,50 +191,114 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             try {
                 val path = app.api.createProject(app.projectsDir.absolutePath, name.trim(), aspect.width, aspect.height, 30)
+                // Reels and TikTok share a size: the chosen format is
+                // remembered for this project, not guessed from size.
+                if (formatId != null) {
+                    ProjectUiState(getApplication()).setFormatId(path, formatId)
+                    ProjectUiState(getApplication()).setSocialPresetId(path, formatId)
+                }
                 reload()
                 onOpen(path)
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 // The create screen stays up with the cause shown; the
                 // user is never trapped on a dead screen.
-                onError(error.message ?: "could not create the project")
+                onError(
+                    errorCause(
+                        error,
+                        getApplication<Application>().getString(R.string.phoneProjects_createFailed),
+                    ),
+                )
             }
         }
     }
 
-    /** A new name: open, `project.save` with the name, close. */
+    private fun markBusy(path: String): Boolean {
+        if (path in _ui.value.busyPaths) return false
+        _ui.update { it.copy(busyPaths = it.busyPaths + path) }
+        return true
+    }
+
+    private fun unmarkBusy(path: String) {
+        _ui.update { it.copy(busyPaths = it.busyPaths - path) }
+    }
+
+    private fun fail(error: Exception, fallbackRes: Int) {
+        _ui.update {
+            it.copy(
+                message = errorCause(
+                    error,
+                    getApplication<Application>().getString(fallbackRes),
+                ),
+            )
+        }
+    }
+
+    /** A new name: open, `project.save` with the name, close — closed even when the rename fails. */
     fun rename(project: ProjectInfo, name: String) {
+        if (!markBusy(project.path)) return
         viewModelScope.launch {
             try {
                 app.api.open(project.path)
-                app.api.rename(project.path, name.trim())
-                app.api.close(project.path, save = false)
+                try {
+                    app.api.rename(project.path, name.trim())
+                } finally {
+                    runCatching { app.api.close(project.path, save = false) }
+                }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                _ui.update { it.copy(message = error.message) }
+                fail(error, R.string.phoneProjects_renameFailed)
+            } finally {
+                unmarkBusy(project.path)
+                reload()
             }
-            reload()
         }
     }
 
     /** The folder copied beside itself, then renamed as a project of its own. */
     fun duplicate(project: ProjectInfo) {
+        if (!markBusy(project.path)) return
         viewModelScope.launch {
+            var target: File? = null
             try {
                 val source = File(project.path)
                 val name = uniqueName(getApplication<Application>().getString(R.string.phoneProjects_copyName, project.name))
-                val target = File(source.parentFile, name.replace(Regex("[^A-Za-z0-9 _.-]"), "_"))
-                withContext(Dispatchers.IO) { source.copyRecursively(target, overwrite = false) }
-                app.api.open(target.absolutePath)
-                app.api.rename(target.absolutePath, name)
-                app.api.close(target.absolutePath, save = false)
+                val folder = File(source.parentFile, name.replace(Regex("[^A-Za-z0-9 _.-]"), "_"))
+                target = folder
+                withContext(Dispatchers.IO) { source.copyRecursively(folder, overwrite = false) }
+                app.api.open(folder.absolutePath)
+                try {
+                    app.api.rename(folder.absolutePath, name)
+                } finally {
+                    runCatching { app.api.close(folder.absolutePath, save = false) }
+                }
+                // The copy keeps the original's format and Redes preset.
+                val uiState = ProjectUiState(getApplication())
+                uiState.formatId(project.path)?.let { uiState.setFormatId(folder.absolutePath, it) }
+                uiState.socialPresetId(project.path)?.let {
+                    uiState.setSocialPresetId(folder.absolutePath, it)
+                }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                _ui.update { it.copy(message = error.message ?: getApplication<Application>().getString(R.string.phoneProjects_copyFailed)) }
+                // A half-made copy does not stay behind as a broken project.
+                target?.let { folder ->
+                    runCatching { app.api.close(folder.absolutePath, save = false) }
+                    withContext(Dispatchers.IO) { runCatching { folder.deleteRecursively() } }
+                }
+                fail(error, R.string.phoneProjects_copyFailed)
+            } finally {
+                unmarkBusy(project.path)
+                reload()
             }
-            reload()
         }
     }
 
     /** The project packed into a template, as the window's Save as template does: open, `template.save`, close. */
     fun saveTemplate(project: ProjectInfo) {
+        if (!markBusy(project.path)) return
         viewModelScope.launch {
             val context = getApplication<Application>()
             try {
@@ -225,7 +306,7 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
                 val saved = try {
                     app.api.saveTemplate(project.path, project.name)
                 } finally {
-                    app.api.close(project.path, save = false)
+                    runCatching { app.api.close(project.path, save = false) }
                 }
                 _ui.update {
                     it.copy(
@@ -233,8 +314,12 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
                         else context.getString(R.string.studio_savedTemplate, saved.name),
                     )
                 }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                _ui.update { it.copy(message = error.message) }
+                fail(error, R.string.phoneJobs_didNotWork)
+            } finally {
+                unmarkBusy(project.path)
             }
         }
     }
@@ -248,17 +333,30 @@ class ProjectsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun delete(project: ProjectInfo) {
+        if (!markBusy(project.path)) return
         viewModelScope.launch {
             try {
-                try {
-                    app.api.close(project.path, save = false)
-                } catch (_: Exception) {
+                runCatching { app.api.close(project.path, save = false) }
+                val gone = withContext(Dispatchers.IO) {
+                    val folder = File(project.path)
+                    folder.deleteRecursively() && !folder.exists()
                 }
-                withContext(Dispatchers.IO) { File(project.path).deleteRecursively() }
+                if (!gone) {
+                    _ui.update {
+                        it.copy(
+                            message = getApplication<Application>()
+                                .getString(R.string.phoneProjects_deleteFailed),
+                        )
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
-                _ui.update { it.copy(message = error.message) }
+                fail(error, R.string.phoneProjects_deleteFailed)
+            } finally {
+                unmarkBusy(project.path)
+                reload()
             }
-            reload()
         }
     }
 
@@ -279,6 +377,8 @@ private fun tileColumns() =
 fun ProjectsScreen(
     onOpen: (path: String, tool: String?) -> Unit,
     onSettings: () -> Unit = {},
+    /** The new-project screen is up: the bottom bar must not abandon it. */
+    onCreatingChange: (Boolean) -> Unit = {},
     model: ProjectsViewModel = viewModel(),
 ) {
     val ui by model.ui.collectAsStateWithLifecycle()
@@ -289,6 +389,7 @@ fun ProjectsScreen(
     var renaming by remember { mutableStateOf<ProjectInfo?>(null) }
     var deleting by remember { mutableStateOf<ProjectInfo?>(null) }
     LaunchedEffect(Unit) { model.reload() }
+    LaunchedEffect(creating) { onCreatingChange(creating != null) }
     val shown = ui.projects.filter { query.isBlank() || it.info.name.contains(query.trim(), ignoreCase = true) }
 
     val windowDp = LocalConfiguration.current.screenWidthDp
@@ -325,6 +426,9 @@ fun ProjectsScreen(
                     Text("  ${ui.projects.size}", style = ConcatType.label, color = ConcatColors.fgDim)
                 }
                 Spacer(Modifier.weight(1f))
+                IconAction(ConcatIcons.Shapes, stringResource(R.string.mediaPane_templates), {
+                    templates = true
+                }, size = 20.dp)
                 IconAction(if (searching) ConcatIcons.Close else ConcatIcons.Search, stringResource(if (searching) R.string.phoneProjects_stopSearching else R.string.phoneCommon_search), {
                     searching = !searching
                     if (!searching) query = ""
@@ -347,6 +451,7 @@ fun ProjectsScreen(
         items(shown, key = { it.info.path }) { card ->
             ProjectTile(
                 card,
+                busy = card.info.path in ui.busyPaths,
                 onOpen = { onOpen(card.info.path, null) },
                 onRename = { renaming = card.info },
                 onDuplicate = { model.duplicate(card.info) },
@@ -359,8 +464,8 @@ fun ProjectsScreen(
     creating?.let { tool ->
         NewProjectScreen(
             onDismiss = { creating = null },
-            onCreate = { name, aspect, onError ->
-                model.create(name, aspect, { path ->
+            onCreate = { name, aspect, formatId, onError ->
+                model.create(name, aspect, formatId, { path ->
                     creating = null
                     onOpen(path, tool.ifEmpty { null })
                 }, onError)
@@ -445,7 +550,7 @@ private fun SearchField(query: String, onChange: (String) -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ProjectTile(card: ProjectCard, onOpen: () -> Unit, onRename: () -> Unit, onDuplicate: () -> Unit, onSaveTemplate: () -> Unit, onDelete: () -> Unit) {
+private fun ProjectTile(card: ProjectCard, busy: Boolean, onOpen: () -> Unit, onRename: () -> Unit, onDuplicate: () -> Unit, onSaveTemplate: () -> Unit, onDelete: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val haptics = LocalHapticFeedback.current
     val project = card.info
@@ -496,10 +601,10 @@ private fun ProjectTile(card: ProjectCard, onOpen: () -> Unit, onRename: () -> U
             Box {
                 IconAction(ConcatIcons.More, stringResource(R.string.trackHeader_more), { menu = true }, tint = ConcatColors.fgDim, size = 18.dp, box = 36.dp)
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = ConcatColors.launchRaised) {
-                    DropdownMenuItem(text = { Text(stringResource(R.string.phoneCommon_rename)) }, onClick = { menu = false; onRename() })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.studio_duplicate)) }, onClick = { menu = false; onDuplicate() })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.phoneTemplates_saveAs)) }, onClick = { menu = false; onSaveTemplate() })
-                    DropdownMenuItem(text = { Text(stringResource(R.string.common_delete), color = ConcatColors.danger) }, onClick = { menu = false; onDelete() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.phoneCommon_rename)) }, enabled = !busy, onClick = { menu = false; onRename() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.studio_duplicate)) }, enabled = !busy, onClick = { menu = false; onDuplicate() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.phoneTemplates_saveAs)) }, enabled = !busy, onClick = { menu = false; onSaveTemplate() })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.common_delete), color = ConcatColors.danger) }, enabled = !busy, onClick = { menu = false; onDelete() })
                 }
             }
             Text(">", style = ConcatType.body, color = ConcatColors.fgDim)
@@ -532,7 +637,7 @@ private fun openedLabel(openedAt: Long): String {
 @Composable
 private fun NewProjectScreen(
     onDismiss: () -> Unit,
-    onCreate: (String, Aspect, (String) -> Unit) -> Unit,
+    onCreate: (String, Aspect, String, (String) -> Unit) -> Unit,
 ) {
     val initial = stringResource(R.string.phoneProjects_defaultName, SimpleDateFormat("MMM d HH.mm", Locale.getDefault()).format(Date()))
     val untitled = stringResource(R.string.phoneProjects_untitled)
@@ -540,14 +645,25 @@ private fun NewProjectScreen(
     var format by remember { mutableStateOf(app.concat.editor.agent.ProjectFormats.all.first()) }
     var creating by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    BackHandler(enabled = !creating, onBack = onDismiss)
+    // Back while creating stays here: the create either lands or
+    // fails with its cause; it never abandons the screen mid-flight.
+    BackHandler { if (!creating) onDismiss() }
     Column(
         Modifier.fillMaxSize().background(ConcatColors.page).safeDrawingPadding()
+            // A screen of its own: touches do not fall through to the
+            // project list behind it.
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+            ) {}
             .padding(horizontal = Spacing.lg, vertical = Spacing.md),
         verticalArrangement = Arrangement.spacedBy(Spacing.md),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconAction(ConcatIcons.ChevronLeft, stringResource(R.string.phoneCommon_back), onDismiss)
+            IconAction(
+                ConcatIcons.ChevronLeft, stringResource(R.string.phoneCommon_back),
+                onDismiss, enabled = !creating,
+            )
             Text(stringResource(R.string.start_newProject), style = ConcatType.title, color = ConcatColors.fg)
         }
         OutlinedTextField(
@@ -602,7 +718,7 @@ private fun NewProjectScreen(
                     creating = true
                     error = null
                     val aspect = Aspect.entries.first { it.width == format.width && it.height == format.height }
-                    onCreate(name.ifBlank { untitled }, aspect) { message ->
+                    onCreate(name.ifBlank { untitled }, aspect, format.id) { message ->
                         creating = false
                         error = message
                     }

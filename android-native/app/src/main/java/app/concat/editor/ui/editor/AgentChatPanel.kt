@@ -70,12 +70,16 @@ import app.concat.editor.agent.ProviderStore
 import app.concat.editor.agent.Usage
 import app.concat.editor.agent.fabStatus
 import app.concat.editor.concat
+import app.concat.editor.ui.Generation
 import app.concat.editor.ui.Palette
+import app.concat.editor.ui.ProjectUiState
 import app.concat.editor.ui.components.ModelDropdown
 import app.concat.editor.ui.icons.ConcatIcons
 import app.concat.editor.ui.theme.ConcatColors
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -132,6 +136,7 @@ class AgentChatController(
 ) {
     val store = ProviderStore(context)
     val memory = AgentMemoryStore(context, projectPath)
+    private val uiState = ProjectUiState(context)
     private val chat = AgentChat(context.concat.engineBridge, store, projectPath, memory)
 
     val lines = mutableStateListOf<ChatLine>().apply {
@@ -148,6 +153,36 @@ class AgentChatController(
     private var lastSent: String? = null
     var canRetry by mutableStateOf(false)
         private set
+    /** The draft and the model catalogue live here, not in the surface: hiding the modal keeps both. */
+    var draft by mutableStateOf(uiState.chatDraft(projectPath))
+        private set
+    var models by mutableStateOf<List<ProviderModel>>(emptyList())
+        private set
+    var loadingModels by mutableStateOf(false)
+        private set
+    private val generation = Generation()
+    private var turnJob: Job? = null
+
+    fun updateDraft(text: String) {
+        draft = text
+        uiState.setChatDraft(projectPath, text)
+    }
+
+    fun fetchModels() {
+        if (models.isNotEmpty() || loadingModels) return
+        val key = store.key(provider) ?: return
+        loadingModels = true
+        scope.launch {
+            try {
+                models = withContext(Dispatchers.IO) {
+                    runCatching { ChatClient().listModels(provider, key) }
+                        .getOrDefault(emptyList())
+                }
+            } finally {
+                loadingModels = false
+            }
+        }
+    }
 
     val provider get() = store.provider
     val noKey get() = !store.hasKey(provider)
@@ -184,12 +219,41 @@ class AgentChatController(
         pending.second.complete(allowed)
     }
 
+    /**
+     * Clearing mid-turn: the turn is stopped, a pending approval is
+     * refused, and the generation bump makes every late callback of
+     * the old turn a no-op — nothing crashes on a stale index and
+     * nothing resurrects into the cleared chat or its history file.
+     */
     fun clear() {
+        generation.invalidate()
+        val oldTurn = turnJob
+        turnJob = null
+        oldTurn?.cancel()
+        // Busy until the old turn actually stops, so a new turn never
+        // overlaps the one being torn down.
+        oldTurn?.invokeOnCompletion { if (turnJob == null) busy = false }
+        if (oldTurn == null) busy = false
+        approval?.second?.complete(false)
+        approval = null
         lines.clear()
         chat.clearHistory()
+        memory.saveHistory(emptyList())
         canRetry = false
+        lastSent = null
         unread = 0
         toast = null
+    }
+
+    /** The editor is gone: no turn, approval or toast outlives it. */
+    fun dispose() {
+        generation.invalidate()
+        turnJob?.cancel()
+        turnJob = null
+        approval?.second?.complete(false)
+        approval = null
+        busy = false
+        chat.cancel()
     }
 
     fun retry() {
@@ -207,21 +271,25 @@ class AgentChatController(
         busy = true
         var agentIndex = -1
         var refusedNext = false
-        scope.launch {
+        val turn = generation.current
+        fun alive() = generation.isCurrent(turn)
+        turnJob = scope.launch {
             chat.send(
                 text,
                 object : AgentChat.Listener {
                     override fun onToken(piece: String) {
-                        if (agentIndex < 0) {
+                        if (!alive()) return
+                        val current = lines.getOrNull(agentIndex) as? ChatLine.Agent
+                        if (current == null) {
                             lines += ChatLine.Agent(piece, streaming = true)
                             agentIndex = lines.lastIndex
                         } else {
-                            val old = lines[agentIndex] as ChatLine.Agent
-                            lines[agentIndex] = old.copy(text = old.text + piece)
+                            lines[agentIndex] = current.copy(text = current.text + piece)
                         }
                     }
 
                     override fun onTool(name: String, summary: String) {
+                        if (!alive()) return
                         finishStreaming(agentIndex)
                         agentIndex = -1
                         lines += ChatLine.Tool(name, summary, ChatLine.ToolState.Running)
@@ -229,6 +297,7 @@ class AgentChatController(
                     }
 
                     override fun onToolDone(name: String, ok: Boolean) {
+                        if (!alive()) return
                         val index = lines.indexOfLast {
                             it is ChatLine.Tool && it.name == name &&
                                 it.state == ChatLine.ToolState.Running
@@ -251,6 +320,7 @@ class AgentChatController(
                     }
 
                     override fun onUsage(usage: Usage) {
+                        if (!alive()) return
                         val tokens = usage.promptTokens + usage.completionTokens
                         lines += ChatLine.Note(
                             if (usage.costUsd != null) {
@@ -264,6 +334,7 @@ class AgentChatController(
                     }
 
                     override fun onError(message: String) {
+                        if (!alive()) return
                         finishStreaming(agentIndex)
                         agentIndex = -1
                         for (i in lines.indices) {
@@ -291,6 +362,7 @@ class AgentChatController(
                     }
 
                     override fun onDone() {
+                        if (!alive()) return
                         finishStreaming(agentIndex)
                         agentIndex = -1
                         busy = false
@@ -299,10 +371,17 @@ class AgentChatController(
                     }
                 },
             ) { _, summary ->
+                if (!alive()) return@send false
                 val decision = CompletableDeferred<Boolean>()
                 approval = summary to decision
                 sayToast(context.getString(R.string.phoneAi_approveTitle))
-                val allowed = decision.await()
+                val allowed = try {
+                    decision.await()
+                } catch (error: CancellationException) {
+                    if (approval?.second === decision) approval = null
+                    throw error
+                }
+                if (!alive()) return@send false
                 refusedNext = !allowed
                 allowed
             }
@@ -429,14 +508,15 @@ private fun Badge(text: String, color: androidx.compose.ui.graphics.Color) {
 @Composable
 fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var draft by remember { mutableStateOf("") }
     var menuOpen by remember { mutableStateOf(false) }
     var editingMemory by remember { mutableStateOf(false) }
     var confirmingClear by remember { mutableStateOf(false) }
-    var models by remember { mutableStateOf<List<ProviderModel>>(emptyList()) }
-    var loadingModels by remember { mutableStateOf(false) }
     var modelTick by remember { mutableIntStateOf(0) }
+    // Draft and catalogue belong to the controller: hiding the modal
+    // disposes this surface, not them.
+    val draft = controller.draft
+    val models = controller.models
+    val loadingModels = controller.loadingModels
     val listState = rememberLazyListState()
     val lines = controller.lines
     @Suppress("UNUSED_EXPRESSION")
@@ -455,19 +535,6 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
     LaunchedEffect(controller) {
         snapshotFlow { lines.mapNotNull { it.toEntry() } }.collect {
             controller.memory.saveHistory(it)
-        }
-    }
-
-    fun fetchModels() {
-        if (models.isNotEmpty() || loadingModels) return
-        val key = controller.store.key(controller.provider) ?: return
-        loadingModels = true
-        scope.launch {
-            models = withContext(Dispatchers.IO) {
-                runCatching { ChatClient().listModels(controller.provider, key) }
-                    .getOrDefault(emptyList())
-            }
-            loadingModels = false
         }
     }
 
@@ -517,7 +584,7 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
                             currentModel = controller.store.model(controller.provider),
                             models = models,
                             loading = loadingModels,
-                            onOpen = ::fetchModels,
+                            onOpen = controller::fetchModels,
                             onChoose = { model ->
                                 controller.store.setModel(controller.provider, model)
                                 modelTick++
@@ -551,7 +618,7 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
         }
 
         if (lines.isEmpty()) {
-            EmptyChat(noKey = controller.noKey, onExample = { draft = it })
+            EmptyChat(noKey = controller.noKey, onExample = { controller.updateDraft(it) })
         } else {
             LazyColumn(
                 state = listState,
@@ -622,7 +689,7 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
         ) {
             OutlinedTextField(
                 value = draft,
-                onValueChange = { draft = it },
+                onValueChange = { controller.updateDraft(it) },
                 modifier = Modifier.weight(1f),
                 placeholder = { Text(stringResource(R.string.phoneAi_askPlaceholder)) },
                 enabled = !controller.busy && !controller.noKey,
@@ -641,7 +708,7 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
                     enabled = draft.isNotBlank() && !controller.noKey,
                     onClick = {
                         val text = draft.trim()
-                        draft = ""
+                        controller.updateDraft("")
                         controller.send(text)
                     },
                 ) { Icon(ConcatIcons.ArrowUpRight, contentDescription = stringResource(R.string.phoneAi_send), modifier = Modifier.size(18.dp)) }
@@ -650,7 +717,12 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
     }
 
     if (editingMemory) {
-        var memoryText by remember { mutableStateOf(controller.memory.projectMemory()) }
+        val uiState = remember { ProjectUiState(context) }
+        var memoryText by remember {
+            mutableStateOf(
+                uiState.soulDraft(controller.projectPath).ifBlank { controller.memory.projectMemory() },
+            )
+        }
         AlertDialog(
             onDismissRequest = { editingMemory = false },
             title = { Text(stringResource(R.string.phoneAi_projectMemory)) },
@@ -658,7 +730,10 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = memoryText,
-                        onValueChange = { memoryText = it },
+                        onValueChange = {
+                            memoryText = it
+                            uiState.setSoulDraft(controller.projectPath, it)
+                        },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
                         placeholder = {
                             Text(stringResource(R.string.phoneAi_projectMemoryHint))
@@ -669,6 +744,7 @@ fun AgentChatSurface(controller: AgentChatController, sidePanel: Boolean) {
             confirmButton = {
                 TextButton(onClick = {
                     controller.memory.saveProjectMemory(memoryText)
+                    uiState.setSoulDraft(controller.projectPath, "")
                     editingMemory = false
                 }) { Text(stringResource(R.string.phoneCommon_save)) }
             },

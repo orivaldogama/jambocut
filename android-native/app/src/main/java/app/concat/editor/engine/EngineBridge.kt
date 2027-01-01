@@ -24,7 +24,14 @@ interface EngineBridge {
     /** True for the in-memory stand-in. */
     val isFake: Boolean
 
-    /** Every event the API raises, as its JSON object. */
+    /**
+     * Every event the API raises, as its JSON object. The last events
+     * are replayed to a new collector, so a job's terminal event
+     * (`export.done`, `captions.failed`, ...) is not lost because the
+     * screen that waits for it subscribed after it fired; consumers
+     * match events by job id, so a replayed event for a finished job
+     * is ignored.
+     */
     val events: SharedFlow<String>
 
     /** One request, `{"method": ...}`, and its reply: `{"result": ...}` or `{"error": ...}`. */
@@ -57,13 +64,22 @@ interface EngineBridge {
 
 /** One project's picture and sound. */
 interface PreviewBridge {
-    /** Draws on [surface]; `mode` is "vulkan", "gl" or "cpu". */
+    /**
+     * Draws on [surface]; `mode` is "vulkan", "gl" or "cpu". Throws
+     * with the reason when the surface would not attach - never a
+     * silent black preview.
+     */
     fun attachSurface(surface: Surface, width: Int, height: Int, mode: String)
 
-    /** Returns once nothing draws on the surface any more. */
+    /**
+     * Returns once nothing draws on the surface any more. Does not
+     * throw from `surfaceDestroyed`; a detach that could not finish in
+     * time is in [lastError] and still releases the surface when the
+     * render thread reaches it.
+     */
     fun detachSurface()
 
-    /** Reads the edit again: after every change sent through the API. */
+    /** Reads the edit again: after every change sent through the API. Throws with the reason on failure. */
     fun refresh()
     fun play()
     fun pause()
@@ -80,6 +96,9 @@ interface PreviewBridge {
      * phone's graphics failed under it; the editor says so.
      */
     fun slower(): Boolean = false
+
+    /** The last preview failure in words, or null: attach, refresh, a restarted render thread. */
+    fun lastError(): String? = null
 }
 
 /** Why a release build has no engine: it shows this rather than run on the stand-in. */

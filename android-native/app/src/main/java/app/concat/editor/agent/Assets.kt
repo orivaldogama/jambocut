@@ -47,8 +47,39 @@ data class AssetItem(
 class AssetException(message: String) : Exception(message)
 
 object AssetsClient {
+    const val CANCELLED = "cancelled"
     private const val PAGE_SIZE = 24
     private const val CACHE_MS = 24L * 60 * 60 * 1000
+    private const val MAX_JSON_BYTES = 4 * 1024 * 1024
+    private const val MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024
+
+    /** The largest file a download of this kind may write. */
+    fun maxDownloadBytes(kind: AssetKind): Long = when (kind) {
+        AssetKind.Audio -> 100L * 1024 * 1024
+        AssetKind.Image -> 50L * 1024 * 1024
+        AssetKind.Video -> 512L * 1024 * 1024
+    }
+
+    /**
+     * Whether a served content type can be this kind of asset. A
+     * missing or generic type is let through (some libraries serve
+     * octet-stream); a clearly wrong one - an HTML error page above
+     * all - is refused before it lands on the timeline.
+     */
+    fun isAcceptableType(kind: AssetKind, contentType: String?): Boolean {
+        val type = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        if (type.isEmpty() || type == "application/octet-stream" ||
+            type == "binary/octet-stream"
+        ) {
+            return true
+        }
+        return when (kind) {
+            AssetKind.Audio -> type.startsWith("audio/") || type == "application/ogg"
+            AssetKind.Image -> type.startsWith("image/")
+            AssetKind.Video -> type.startsWith("video/") ||
+                type == "application/x-mpegurl" || type == "application/vnd.apple.mpegurl"
+        }
+    }
 
     /** Openverse audio or images, CC0 and CC BY only. No key needed. */
     fun searchOpenverse(kind: AssetKind, query: String): List<AssetItem> {
@@ -111,7 +142,7 @@ object AssetsClient {
         val url = "https://pixabay.com/api/$shelf" +
             "?key=${encode(apiKey)}&q=${encode(query)}" +
             "&per_page=$PAGE_SIZE&safesearch=true"
-        val json = cachedJson(url, cacheDir, "pixabay-${kind.name}-${query.lowercase()}")
+        val json = fetchPixabayJson(url, cacheDir, "pixabay-${kind.name}-${query.lowercase()}", useCache = true)
         val hits = json.optJSONArray("hits") ?: return emptyList()
         return (0 until hits.length()).mapNotNull { i ->
             val hit = hits.optJSONObject(i) ?: return@mapNotNull null
@@ -164,41 +195,82 @@ object AssetsClient {
         }
     }
 
-    /** The smallest real Pixabay call: proves the key answers. */
+    /**
+     * The smallest real Pixabay call: proves the key answers. It
+     * bypasses the search cache - the cache key carries no key, so a
+     * cached search would let a wrong key pass validation.
+     */
     fun testPixabay(apiKey: String, cacheDir: File) {
-        searchPixabay(AssetKind.Image, "jambo", apiKey, cacheDir)
+        val url = "https://pixabay.com/api/" +
+            "?key=${encode(apiKey)}&q=jambo&per_page=3&safesearch=true"
+        fetchPixabayJson(url, cacheDir, "pixabay-Image-jambo", useCache = false)
     }
 
     /**
      * The asset's file, downloaded into [dir] (the app's media folder,
-     * where picked files land too). Each download its own file.
+     * where picked files land too). Each download its own file,
+     * written to a partial name and renamed only when whole: past
+     * [maxBytes], of a wrong content type, or cancelled, nothing is
+     * left behind.
      */
-    fun download(item: AssetItem, dir: File): File {
+    fun download(
+        item: AssetItem,
+        dir: File,
+        maxBytes: Long = maxDownloadBytes(item.kind),
+        isCancelled: () -> Boolean = { Thread.currentThread().isInterrupted },
+        opener: (String) -> HttpURLConnection = ::open,
+    ): File {
         dir.mkdirs()
         val name = item.title.lowercase()
             .replace(Regex("[^a-z0-9]+"), "-").trim('-').take(48)
             .ifBlank { "asset" }
         val target = File(dir, "${System.currentTimeMillis()}-$name.${extension(item)}")
-        val conn = open(item.downloadUrl)
+        val partial = File(dir, target.name + ".part")
+        val conn = opener(item.downloadUrl)
         try {
             if (conn.responseCode !in 200..299) {
                 throw AssetException("${item.source} ${conn.responseCode}")
             }
+            if (!isAcceptableType(item.kind, conn.contentType)) {
+                throw AssetException("${item.source}: unexpected type ${conn.contentType}")
+            }
+            if (conn.contentLengthLong > maxBytes) {
+                throw AssetException("${item.source}: file larger than $maxBytes bytes")
+            }
             conn.inputStream.use { input ->
-                target.outputStream().use { input.copyTo(it, 1 shl 20) }
+                partial.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var done = 0L
+                    while (true) {
+                        if (isCancelled()) throw AssetException(CANCELLED)
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        done += read
+                        if (done > maxBytes) {
+                            throw AssetException(
+                                "${item.source}: file larger than $maxBytes bytes",
+                            )
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                }
             }
         } catch (error: AssetException) {
-            target.delete()
+            partial.delete()
             throw error
         } catch (error: Exception) {
-            target.delete()
+            partial.delete()
             throw AssetException(error.message ?: "network")
         } finally {
             conn.disconnect()
         }
-        if (target.length() == 0L) {
-            target.delete()
+        if (partial.length() == 0L) {
+            partial.delete()
             throw AssetException("${item.source}: empty file")
+        }
+        if (!partial.renameTo(target)) {
+            partial.delete()
+            throw AssetException("${item.source}: could not save the download")
         }
         return target
     }
@@ -208,7 +280,11 @@ object AssetsClient {
         val conn = open(url)
         try {
             if (conn.responseCode !in 200..299) return null
-            conn.inputStream.use { it.readBytes() }
+            if (conn.contentLengthLong > MAX_THUMBNAIL_BYTES) return null
+            conn.inputStream.use { input ->
+                val bytes = readBounded(input, MAX_THUMBNAIL_BYTES + 1)
+                if (bytes.size > MAX_THUMBNAIL_BYTES) null else bytes
+            }
         } finally {
             conn.disconnect()
         }
@@ -231,25 +307,39 @@ object AssetsClient {
         return "\"$title\"$by, $license$where"
     }
 
-    private fun cachedJson(url: String, cacheDir: File, cacheKey: String): JSONObject {
+    internal fun fetchPixabayJson(
+        url: String,
+        cacheDir: File,
+        cacheKey: String,
+        useCache: Boolean,
+        opener: (String) -> HttpURLConnection = ::open,
+    ): JSONObject {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(cacheKey.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         val file = File(File(cacheDir, "assets-cache").apply { mkdirs() }, "$digest.json")
-        if (file.isFile() && System.currentTimeMillis() - file.lastModified() < CACHE_MS) {
+        if (useCache && file.isFile() && System.currentTimeMillis() - file.lastModified() < CACHE_MS) {
             runCatching { return JSONObject(file.readText()) }
         }
-        val json = getJson(url, "Pixabay")
+        val json = getJson(url, "Pixabay", opener)
         runCatching { file.writeText(json.toString()) }
         return json
     }
 
-    private fun getJson(url: String, source: String): JSONObject {
-        val conn = open(url)
+    private fun getJson(
+        url: String,
+        source: String,
+        opener: (String) -> HttpURLConnection = ::open,
+    ): JSONObject {
+        val conn = opener(url)
         try {
             val code = conn.responseCode
-            val text = (if (code in 200..299) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.readText().orEmpty()
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val bytes = stream?.use { readBounded(it, MAX_JSON_BYTES + 1) } ?: ByteArray(0)
+            if (bytes.size > MAX_JSON_BYTES) {
+                throw AssetException("$source: answer larger than $MAX_JSON_BYTES bytes")
+            }
+            val text = String(bytes, Charsets.UTF_8)
             if (code !in 200..299) {
                 // The provider's own words when it sent any (Openverse
                 // explains its throttling in `detail`), else the code.
@@ -267,6 +357,18 @@ object AssetsClient {
         } finally {
             conn.disconnect()
         }
+    }
+
+    /** At most [limit] bytes; the caller decides what overflow means. */
+    private fun readBounded(input: java.io.InputStream, limit: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        while (out.size() < limit) {
+            val read = input.read(buffer, 0, minOf(buffer.size, limit - out.size()))
+            if (read < 0) break
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
     }
 
     private fun open(url: String): HttpURLConnection {
@@ -288,41 +390,68 @@ object AssetsClient {
  * many times it is added.
  */
 object AssetCredits {
+    private val lock = Any()
+
     private fun file(projectPath: String) = File(projectPath, "credits.json")
 
-    fun record(projectPath: String, item: AssetItem, fileName: String) {
-        val entries = read(projectPath)
-        val key = "${item.source}:${item.id}"
-        val kept = JSONArray()
-        for (i in 0 until entries.length()) {
-            val entry = entries.optJSONObject(i) ?: continue
-            if (entry.optString("key") != key) kept.put(entry)
+    /**
+     * Records one asset's credit, atomically: written to a temp file
+     * in the same folder and renamed over `credits.json`, under a
+     * lock so two adds cannot lose each other's entry. A corrupt
+     * existing file is kept as `credits.json.bak`, never silently
+     * wiped. False when the credit could not be written.
+     */
+    fun record(projectPath: String, item: AssetItem, fileName: String): Boolean =
+        synchronized(lock) {
+            val target = file(projectPath)
+            val entries = read(projectPath, preserveCorrupt = true)
+            val key = "${item.source}:${item.id}"
+            val kept = JSONArray()
+            for (i in 0 until entries.length()) {
+                val entry = entries.optJSONObject(i) ?: continue
+                if (entry.optString("key") != key) kept.put(entry)
+            }
+            kept.put(
+                JSONObject()
+                    .put("key", key)
+                    .put("source", item.source)
+                    .put("id", item.id)
+                    .put("title", item.title)
+                    .put("author", item.author)
+                    .put("license", item.license)
+                    .put("pageUrl", item.pageUrl)
+                    .put("attribution", item.attribution)
+                    .put("file", fileName),
+            )
+            runCatching {
+                target.parentFile?.mkdirs()
+                val temp = File(projectPath, "credits.json.tmp")
+                temp.writeText(kept.toString(2))
+                if (!temp.renameTo(target)) {
+                    // Some filesystems refuse rename-over: replace by hand.
+                    target.delete()
+                    check(temp.renameTo(target)) { "could not write credits" }
+                }
+            }.isSuccess
         }
-        kept.put(
-            JSONObject()
-                .put("key", key)
-                .put("source", item.source)
-                .put("id", item.id)
-                .put("title", item.title)
-                .put("author", item.author)
-                .put("license", item.license)
-                .put("pageUrl", item.pageUrl)
-                .put("attribution", item.attribution)
-                .put("file", fileName),
-        )
-        runCatching { file(projectPath).writeText(kept.toString(2)) }
-    }
 
     /** Every credit line, one per line, ready to paste in a description. */
-    fun text(projectPath: String): String {
-        val entries = read(projectPath)
-        return (0 until entries.length()).mapNotNull { i ->
+    fun text(projectPath: String): String = synchronized(lock) {
+        val entries = read(projectPath, preserveCorrupt = false)
+        (0 until entries.length()).mapNotNull { i ->
             entries.optJSONObject(i)?.optString("attribution")?.ifBlank { null }
         }.joinToString("\n")
     }
 
-    private fun read(projectPath: String): JSONArray = runCatching {
+    private fun read(projectPath: String, preserveCorrupt: Boolean): JSONArray {
         val file = file(projectPath)
-        if (file.isFile()) JSONArray(file.readText()) else JSONArray()
-    }.getOrDefault(JSONArray())
+        if (!file.isFile()) return JSONArray()
+        val raw = runCatching { file.readText() }.getOrNull() ?: return JSONArray()
+        return runCatching { JSONArray(raw) }.getOrElse {
+            if (preserveCorrupt) {
+                runCatching { file.copyTo(File(projectPath, "credits.json.bak"), overwrite = true) }
+            }
+            JSONArray()
+        }
+    }
 }

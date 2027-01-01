@@ -67,13 +67,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import app.concat.editor.export.ExportState
 import app.concat.editor.ui.Palette
+import app.concat.editor.ui.ProjectUiState
+import app.concat.editor.ui.exportBelongsTo
+import app.concat.editor.ui.resolveSavedFormat
 
 /** Settings, then progress and Cancel, then Share: the export from start to end. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val state by model.exports.state.collectAsStateWithLifecycle()
+    val uiState = remember { ProjectUiState(context) }
+    val rawState by model.exports.state.collectAsStateWithLifecycle()
+    // The app runs one export; this sheet only ever shows its own
+    // project's. Another project's export reads as idle here, and
+    // starting one then says an export is already running.
+    val state = if (exportBelongsTo(uiState.exportOwnerPath, model.path)) {
+        rawState
+    } else {
+        ExportState.Idle
+    }
     val editor by model.ui.collectAsStateWithLifecycle()
     var choice by remember { mutableStateOf(model.exports.lastChoice) }
     // The progress notification needs the permission from API 33; the
@@ -86,10 +98,10 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         if (needs) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) else model.export(choice)
     }
-    val close = {
-        model.exports.dismiss()
-        onDismiss()
-    }
+    // Dismissing the sheet never throws the finished export away:
+    // sharing it later (Redes) keeps working. Only the Failed
+    // state's own Back button clears that state.
+    val close = { onDismiss() }
 
     ModalBottomSheet(
         onDismissRequest = { if (state !is ExportState.Running) close() else onDismiss() },
@@ -109,9 +121,15 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                             "${view.width}×${view.height}",
                             color = Palette.muted, fontSize = 12.sp,
                         )
+                        val savedFormatId = resolveSavedFormat(
+                            uiState.formatId(model.path),
+                            app.concat.editor.agent.ProjectFormats.all.map { it.id }.toSet(),
+                            app.concat.editor.agent.ProjectFormats.bySize(view.width, view.height)?.id,
+                        )
                         ExportChips(
                             app.concat.editor.agent.ProjectFormats.all,
-                            app.concat.editor.agent.ProjectFormats.bySize(view.width, view.height),
+                            app.concat.editor.agent.ProjectFormats.all
+                                .firstOrNull { it.id == savedFormatId },
                             { format ->
                                 val preset = app.concat.editor.agent.SocialPresets.all
                                     .firstOrNull { it.id == format.id }
@@ -121,7 +139,7 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                                     stringResource(R.string.phoneAgent_presetYoutube)
                                 } + " " + format.aspectLabel
                             },
-                        ) { format -> model.setAspect(format.width, format.height) }
+                        ) { format -> model.setAspect(format.width, format.height, format.id) }
                     }
                     ExportLabel(stringResource(R.string.export_resolution))
                     ExportChips(EXPORT_SIDES.map { it.first }, choice.shortSide, { side -> EXPORT_SIDES.first { it.first == side }.second }) {
@@ -155,7 +173,7 @@ fun ExportSheet(model: EditorViewModel, onDismiss: () -> Unit) {
                     Button(shape = RoundedCornerShape(4.dp), onClick = { context.startActivity(model.exports.shareIntent(now)) },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text(stringResource(R.string.phoneSheets_share)) }
-                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = close, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.phoneCommon_done)) }
+                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.phoneCommon_done)) }
                 }
                 is ExportState.Failed -> {
                     Text(stringResource(if (now.cancelled) R.string.phoneSheets_cancelled else R.string.phoneSheets_failed), fontWeight = FontWeight.SemiBold, fontSize = 16.sp)

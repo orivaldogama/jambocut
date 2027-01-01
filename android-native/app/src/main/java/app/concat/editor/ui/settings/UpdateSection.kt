@@ -34,6 +34,8 @@ import app.concat.editor.R
 import app.concat.editor.agent.Updater
 import app.concat.editor.ui.Palette
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -48,15 +50,21 @@ fun UpdateSection() {
     var state by remember { mutableStateOf<Updater.Check?>(null) }
     var checking by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<Float?>(null) }
-    var downloaded by remember { mutableStateOf<File?>(null) }
+    // The downloaded APK, bound to the release tag it came from: a
+    // newer release found by a recheck never installs the old file.
+    var downloaded by remember { mutableStateOf<Pair<String, File>?>(null) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
     fun verify() {
-        if (checking) return
+        if (checking || progress != null) return
         checking = true
         error = null
         scope.launch {
-            state = Updater.check()
+            val result = Updater.check()
+            state = result
+            val tag = (result as? Updater.Check.Available)?.release?.tag
+            if (downloaded?.first != tag) downloaded = null
             checking = false
         }
     }
@@ -85,12 +93,15 @@ fun UpdateSection() {
                     color = Palette.text,
                     fontSize = 14.sp,
                 )
-            state is Updater.Check.Failed ->
+            state is Updater.Check.Failed -> {
+                val failed = state as Updater.Check.Failed
                 Text(
-                    stringResource((state as Updater.Check.Failed).messageRes),
+                    stringResource(failed.messageRes) +
+                        (failed.cause?.let { ": $it" } ?: ""),
                     color = Palette.muted,
                     fontSize = 13.sp,
                 )
+            }
             state is Updater.Check.Available -> {
                 val release = (state as Updater.Check.Available).release
                 Text(
@@ -117,11 +128,12 @@ fun UpdateSection() {
                         fontSize = 12.sp,
                     )
                 }
+                val ready = downloaded?.takeIf { it.first == release.tag }?.second
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     when {
-                        downloaded != null -> OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = {
+                        ready != null -> OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = {
                             if (Updater.canInstall(context)) {
-                                context.startActivity(Updater.installIntent(context, downloaded!!))
+                                context.startActivity(Updater.installIntent(context, ready))
                             } else {
                                 context.startActivity(Updater.installPermissionIntent(context))
                             }
@@ -137,20 +149,26 @@ fun UpdateSection() {
                             )
                         }
                         progress == null -> OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = {
+                            if (downloadJob?.isActive == true) return@OutlinedButton
                             error = null
                             progress = 0f
-                            scope.launch {
+                            downloadJob = scope.launch {
                                 try {
-                                    downloaded = Updater.download(context, release) { progress = it }
-                                } catch (_: Exception) {
-                                    error = context.getString(R.string.phoneUpdate_downloadFailed)
+                                    val file = Updater.download(context, release) { progress = it }
+                                    downloaded = release.tag to file
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (failure: Exception) {
+                                    error = context.getString(R.string.phoneUpdate_downloadFailed) +
+                                        (failure.message?.let { ": $it" } ?: "")
+                                } finally {
+                                    progress = null
                                 }
-                                progress = null
                             }
                         }) { Text(stringResource(R.string.phoneUpdate_downloadUpdate)) }
                     }
                 }
-                if (downloaded != null && !Updater.canInstall(context)) {
+                if (ready != null && !Updater.canInstall(context)) {
                     Text(
                         stringResource(R.string.phoneUpdate_installPermissionNote),
                         color = Palette.muted,

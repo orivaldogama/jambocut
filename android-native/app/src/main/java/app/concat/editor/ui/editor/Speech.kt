@@ -4,6 +4,7 @@
 package app.concat.editor.ui.editor
 
 import android.app.Application
+import android.os.SystemClock
 import app.concat.editor.R
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,10 +43,15 @@ import app.concat.editor.api.JobTracker
 import app.concat.editor.api.errorMessage
 import app.concat.editor.api.wasCancelled
 import app.concat.editor.concat
+import app.concat.editor.ui.InactivityWatchdog
 import app.concat.editor.ui.Palette
+import app.concat.editor.ui.PendingCancel
+import app.concat.editor.ui.errorCause
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.theme.ConcatColors
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -58,6 +64,8 @@ data class SpeechUi(
     val voice: Int? = null,
     val speed: Float = 1f,
     val running: Boolean = false,
+    /** The spoken file is being placed; the text clears only once it lands. */
+    val placing: Boolean = false,
     val stage: String = "",
     val fraction: Float = 0f,
     val error: String? = null,
@@ -75,23 +83,47 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
     private var editor: EditorViewModel? = null
     private var at = 0.0
     private var finished: (() -> Unit)? = null
+    private val watchdog = InactivityWatchdog(EditorViewModel.JOB_SILENCE_MS)
+    private val pendingCancel = PendingCancel()
+    private var watch: Job? = null
 
     init {
         viewModelScope.launch { api.rawEvents.collect { tracker.offer(it) } }
     }
 
     private fun handle(event: JSONObject) {
+        watchdog.touch(SystemClock.uptimeMillis())
         when (event.optString("event")) {
             "speech.progress" -> _ui.update { it.copy(stage = event.optString("stage"), fraction = event.optDouble("fraction", 0.0).toFloat()) }
             "speech.done" -> {
                 tracker.stop()
-                _ui.update { it.copy(running = false, text = "") }
-                editor?.placeSound(event.optString("file"), at, getApplication<Application>().getString(R.string.phoneSpeech_readAloud))
-                finished?.invoke()
+                watch?.cancel()
+                watchdog.reset()
+                // The text and the sheet stay until the file is on the
+                // timeline; a failed placement keeps both, with its cause.
+                _ui.update { it.copy(running = false, placing = true) }
+                val done = finished
                 finished = null
+                val placed: (Boolean, String?) -> Unit = { landed, cause ->
+                    _ui.update {
+                        if (landed) it.copy(placing = false, text = "")
+                        else it.copy(placing = false, error = cause ?: getApplication<Application>().getString(R.string.phoneJobs_didNotWork))
+                    }
+                    if (landed) done?.invoke()
+                }
+                val target = editor
+                if (target == null) placed(false, null)
+                else target.placeSound(
+                    event.optString("file"), at,
+                    getApplication<Application>().getString(R.string.phoneSpeech_readAloud),
+                    placed,
+                )
             }
             "speech.failed" -> {
                 tracker.stop()
+                watch?.cancel()
+                watchdog.reset()
+                finished = null
                 _ui.update { it.copy(running = false, error = if (event.wasCancelled()) null else event.errorMessage(getApplication<Application>().getString(R.string.phoneJobs_didNotWork))) }
             }
         }
@@ -104,6 +136,7 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
 
     fun speak(editor: EditorViewModel, done: () -> Unit) {
         val now = _ui.value
+        if (now.running || now.placing) return
         val model = now.model ?: return
         val voice = now.voice ?: 0
         if (now.text.isBlank()) return
@@ -112,27 +145,73 @@ class SpeechViewModel(application: Application, private val path: String) : Andr
         finished = done
         _ui.update { it.copy(running = true, stage = "starting", fraction = 0f, error = null) }
         tracker.expect()
+        pendingCancel.reset()
+        watchdog.touch(SystemClock.uptimeMillis())
+        watchJob()
         viewModelScope.launch {
             try {
                 tracker.start(api.speechSpeak(path, now.text.trim(), model, voice, now.speed.toDouble()))
+                if (pendingCancel.onJobKnown()) cancel()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 tracker.stop()
-                _ui.update { it.copy(running = false, error = error.message ?: getApplication<Application>().getString(R.string.phoneSpeech_didNotStart)) }
+                watch?.cancel()
+                watchdog.reset()
+                finished = null
+                _ui.update { it.copy(running = false, error = errorCause(error, getApplication<Application>().getString(R.string.phoneSpeech_didNotStart))) }
+            }
+        }
+    }
+
+    /** A job that says nothing for a while is cancelled and said so, not spun on forever. */
+    private fun watchJob() {
+        watch?.cancel()
+        watch = viewModelScope.launch {
+            while (true) {
+                delay(5_000)
+                if (!_ui.value.running) break
+                if (watchdog.expired(SystemClock.uptimeMillis())) {
+                    val job = tracker.job
+                    tracker.stop()
+                    watchdog.reset()
+                    finished = null
+                    _ui.update {
+                        it.copy(
+                            running = false,
+                            error = getApplication<Application>().getString(R.string.phoneJobs_timedOut),
+                        )
+                    }
+                    if (job != null) runCatching { api.speechCancel(job) }
+                    break
+                }
             }
         }
     }
 
     fun cancel() {
-        val job = tracker.job ?: return
         finished = null
+        if (!pendingCancel.request(tracker.job != null)) {
+            // The job's name has not come back yet: cancel it when it does.
+            _ui.update { it.copy(running = false) }
+            return
+        }
+        val job = tracker.job ?: return
         viewModelScope.launch {
             try {
                 api.speechCancel(job)
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 tracker.stop()
-                _ui.update { it.copy(running = false) }
+                watch?.cancel()
+                watchdog.reset()
+                _ui.update {
+                    it.copy(
+                        running = false,
+                        error = errorCause(error, getApplication<Application>().getString(R.string.phoneJobs_didNotWork)),
+                    )
+                }
             }
         }
     }
@@ -180,7 +259,7 @@ fun SpeechSheet(speech: SpeechViewModel, editor: EditorViewModel, onDismiss: () 
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
                 minLines = 3,
                 maxLines = 8,
-                enabled = !ui.running,
+                enabled = !ui.running && !ui.placing,
             )
             SectionLabel(stringResource(R.string.common_model))
             ModelPicker(models.info.speech, ui.model, models.downloads, { speech.chooseModel(it.id) }, store::download)
@@ -194,9 +273,9 @@ fun SpeechSheet(speech: SpeechViewModel, editor: EditorViewModel, onDismiss: () 
                 Text("%.2fx".format(ui.speed), color = Palette.accent, fontSize = 12.sp)
             }
             Slider(value = ui.speed, onValueChange = speech::setSpeed, valueRange = 0.5f..2f, steps = 5)
-            if (ui.running) {
+            if (ui.running || ui.placing) {
                 JobProgress(ui.stage, ui.fraction)
-                OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = speech::cancel, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.common_cancel)) }
+                OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = speech::cancel, enabled = ui.running, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.common_cancel)) }
             } else {
                 Button(shape = RoundedCornerShape(4.dp), onClick = { speech.speak(editor, onDismiss) },
                     enabled = ui.text.isNotBlank() && model?.downloaded == true,

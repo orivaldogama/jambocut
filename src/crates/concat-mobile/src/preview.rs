@@ -31,9 +31,25 @@ pub struct Preview {
     duration_bits: AtomicU64,
 }
 
+/// Runs `work` behind a panic guard: a panic in the preview is the
+/// call's error, in words, not the process's end across the FFI
+/// boundary.
+fn guarded<T>(what: &str, work: impl FnOnce() -> Result<T, MobileError>) -> Result<T, MobileError> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)) {
+        Ok(outcome) => outcome,
+        Err(_) => Err(MobileError::Failed {
+            reason: format!("the preview failed while {what}; the edit is untouched"),
+        }),
+    }
+}
+
 impl Preview {
     /// A preview of `path`, which `api` must have open.
     pub(crate) fn open(api: Arc<Mutex<Api>>, path: String) -> Result<Arc<Preview>, MobileError> {
+        guarded("opening", move || Self::open_unguarded(api, path))
+    }
+
+    fn open_unguarded(api: Arc<Mutex<Api>>, path: String) -> Result<Arc<Preview>, MobileError> {
         {
             let api = lock(&api);
             api.open_session(&path)
@@ -63,6 +79,10 @@ impl Preview {
     /// Reads the edit again from the API and hands it to playback and the
     /// picture: call it after every edit sent through the API.
     pub fn refresh(&self) -> Result<(), MobileError> {
+        guarded("refreshing", || self.refresh_unguarded())
+    }
+
+    fn refresh_unguarded(&self) -> Result<(), MobileError> {
         let api = lock(&self.api);
         let session = api
             .open_session(&self.path)
@@ -108,34 +128,44 @@ impl Preview {
     }
 
     /// Starts playback from the playhead (from the start, at the end).
-    pub fn play(&self) {
-        let duration = self.duration();
-        let mut at = self.playback.position_now();
-        if at >= duration - 0.01 {
-            at = 0.0;
-        }
-        self.playback.play(at);
-        self.renderer.playing(true, duration);
+    pub fn play(&self) -> Result<(), MobileError> {
+        guarded("starting playback", || {
+            let duration = self.duration();
+            let mut at = self.playback.position_now();
+            if at >= duration - 0.01 {
+                at = 0.0;
+            }
+            self.playback.play(at);
+            self.renderer.playing(true, duration);
+            Ok(())
+        })
     }
 
     /// Stops playback where it is.
-    pub fn pause(&self) {
-        self.playback.pause();
-        self.renderer.playing(false, self.duration());
-        self.renderer.seek(self.playback.position_now());
+    pub fn pause(&self) -> Result<(), MobileError> {
+        guarded("pausing", || {
+            self.playback.pause();
+            self.renderer.playing(false, self.duration());
+            self.renderer.seek(self.playback.position_now());
+            Ok(())
+        })
     }
 
     /// Moves the playhead and shows the frame there: a scrub.
-    pub fn seek(&self, seconds: f64) {
-        let seconds = seconds.clamp(0.0, self.duration().max(0.0));
-        self.playback.seek(seconds);
-        self.renderer.seek(seconds);
+    pub fn seek(&self, seconds: f64) -> Result<(), MobileError> {
+        guarded("seeking", || {
+            let seconds = seconds.clamp(0.0, self.duration().max(0.0));
+            self.playback.seek(seconds);
+            self.renderer.seek(seconds);
+            Ok(())
+        })
     }
 
     /// Takes the ANativeWindow of the preview's Surface (from
-    /// `ConcatNative.windowFromSurface`, whose reference this now owns) and
-    /// draws on it: `mode` "vulkan" (falling back to OpenGL ES), "gl" or
-    /// "cpu". Which renderer took it.
+    /// `ConcatNative.windowFromSurface`, whose reference this now owns,
+    /// on failure as on success) and draws on it: `mode` "vulkan"
+    /// (falling back to OpenGL ES), "gl" or "cpu". Which renderer took
+    /// it, or why none did.
     pub fn attach_surface(
         &self,
         window: u64,
@@ -143,15 +173,19 @@ impl Preview {
         height: u32,
         mode: String,
     ) -> Result<String, MobileError> {
-        let described = self.renderer.attach(window, width, height, &mode)?;
-        self.renderer.seek(self.playback.position_now());
-        Ok(described)
+        guarded("attaching the surface", || {
+            let described = self.renderer.attach(window, width, height, &mode)?;
+            self.renderer.seek(self.playback.position_now());
+            Ok(described)
+        })
     }
 
     /// Lets the Surface go; returns once nothing draws on it, as
-    /// `surfaceDestroyed` requires.
-    pub fn detach_surface(&self) {
-        self.renderer.detach();
+    /// `surfaceDestroyed` requires, or with why it could not wait.
+    pub fn detach_surface(&self) -> Result<(), MobileError> {
+        guarded("letting the surface go", || {
+            self.renderer.detach().map_err(MobileError::from)
+        })
     }
 
     /// What the render thread measured.

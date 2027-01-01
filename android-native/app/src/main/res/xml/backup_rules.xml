@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Orivaldo de Holanda Gama -->
+<!-- Auto Backup (before Android 12): projects and settings may travel;
+     credentials may not. The MCP pairing token and paired-client hashes
+     (app.jambocut.agent), the encrypted provider keys
+     (jambocut-providers) and the agent memory prefs stay on this phone:
+     a restored token would let whoever holds the backup pair with the
+     restored install. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="app.jambocut.agent.xml" />
+    <exclude domain="sharedpref" path="jambocut-providers.xml" />
+    <exclude domain="sharedpref" path="jambocut-agent.xml" />
+</full-backup-content>

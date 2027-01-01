@@ -50,6 +50,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import app.concat.editor.R
 import app.concat.editor.api.TemplateCard
 import app.concat.editor.concat
+import app.concat.editor.ui.errorCause
+import app.concat.editor.ui.templatePickAccepted
 import app.concat.editor.ui.theme.ConcatColors
 import app.concat.editor.ui.theme.ConcatType
 import app.concat.editor.ui.theme.Spacing
@@ -83,9 +85,22 @@ class TemplatesViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun load() {
         viewModelScope.launch {
-            val templates = runCatching { app.api.templates() }
-            _ui.update {
-                it.copy(loading = false, templates = templates.getOrDefault(emptyList()), message = templates.exceptionOrNull()?.message)
+            try {
+                val templates = app.api.templates()
+                _ui.update { it.copy(loading = false, templates = templates, message = null) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                _ui.update {
+                    it.copy(
+                        loading = false,
+                        templates = emptyList(),
+                        message = errorCause(
+                            error,
+                            getApplication<Application>().getString(R.string.phoneJobs_didNotWork),
+                        ),
+                    )
+                }
             }
         }
     }
@@ -94,13 +109,14 @@ class TemplatesViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** [template] made into a new project with [picked] in its slots, in order; [onOpen] gets the project. */
     fun use(template: TemplateCard, picked: List<Uri>, onOpen: (String) -> Unit) {
-        if (picked.isEmpty()) return
+        if (_ui.value.making != null) return
         val context = getApplication<Application>()
-        if (picked.size != template.slots.size) {
+        // A template with no slots is used as it stands: no files asked.
+        if (!templatePickAccepted(template.slots.size, picked.size)) {
             _ui.update { it.copy(message = context.getString(R.string.phoneTemplates_needsFiles, template.slots.size, picked.size)) }
             return
         }
-        _ui.update { it.copy(making = template.path) }
+        _ui.update { it.copy(making = template.path, message = null) }
         viewModelScope.launch {
             try {
                 val files = withContext(Dispatchers.IO) { picked.map { copyIn(it) } }
@@ -108,13 +124,26 @@ class TemplatesViewModel(application: Application) : AndroidViewModel(applicatio
                     template.path, app.projectsDir.absolutePath, template.name,
                     template.slots.zip(files).map { (slot, file) -> slot.mediaId to file.absolutePath },
                 )
-                app.api.close(path, save = true)
+                try {
+                    app.api.close(path, save = true)
+                } catch (error: Exception) {
+                    runCatching { app.api.close(path, save = false) }
+                    throw error
+                }
                 _ui.update { it.copy(making = null) }
                 onOpen(path)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                _ui.update { it.copy(making = null, message = error.message) }
+                _ui.update {
+                    it.copy(
+                        making = null,
+                        message = errorCause(
+                            error,
+                            context.getString(R.string.phoneJobs_didNotWork),
+                        ),
+                    )
+                }
             }
         }
     }

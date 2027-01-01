@@ -152,6 +152,8 @@ fun PreviewOverlay(
     onCommit: (clipId: String, placement: Placement) -> Unit,
     onEditText: (clipId: String) -> Unit,
     modifier: Modifier = Modifier,
+    /** Bumped when an edit fails: the live copy falls back to the document. */
+    liveResetKey: Int = 0,
 ) {
     val haptics = LocalHapticFeedback.current
     var live by remember { mutableStateOf<Pair<String, Placement>?>(null) }
@@ -173,6 +175,9 @@ fun PreviewOverlay(
     // The document caught up with what was drawn: let the live copy go.
     val committed = view.clip(live?.first)?.let { Placement.of(it) }
     LaunchedEffect(committed) { if (!moving) live = null }
+    // A failed commit never changes the document, so the effect above
+    // would keep the uncommitted placement on screen forever.
+    LaunchedEffect(liveResetKey) { if (liveResetKey > 0 && !moving) live = null }
 
     fun visible(clips: List<Clip>, at: Double) = clips.filter { it.placeable && at >= it.start && at < it.end }
 

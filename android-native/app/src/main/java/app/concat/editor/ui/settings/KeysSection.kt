@@ -61,6 +61,7 @@ import app.concat.editor.concat
 import app.concat.editor.ui.Palette
 import app.concat.editor.ui.components.ModelDropdown
 import app.concat.editor.ui.icons.ConcatIcons
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -226,6 +227,9 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
     // The key being validated, held only in memory: it reaches the
     // encrypted store when a model is chosen, never before.
     var pendingKey by remember(provider) { mutableStateOf<String?>(null) }
+    // Which validation is current: a cancelled or superseded fetch
+    // must not land its result (or its error) on a newer attempt.
+    var validationGen by remember(provider) { mutableIntStateOf(0) }
     val keyWorks = stringResource(R.string.phoneAi_keyWorks)
     val removedText = stringResource(R.string.phoneAi_keyRemoved)
     // Reading `tick` re-reads the store after "use in the agent".
@@ -238,26 +242,44 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
 
     fun fetchModels(key: String) {
         pendingKey = key
+        val gen = ++validationGen
         job = scope.launch {
             try {
                 val models = withContext(Dispatchers.IO) { client.listModels(provider, key) }
-                dispatch(KeyFlowEvent.ValidationSucceeded(models))
+                if (gen == validationGen) {
+                    dispatch(KeyFlowEvent.ValidationSucceeded(models))
+                }
+            } catch (error: CancellationException) {
+                // Cancelling is not an error: the cancel action already
+                // returned the flow to where it came from.
+                throw error
             } catch (error: ProviderException) {
+                if (gen != validationGen) return@launch
                 if (error.message == ChatClient.CANCELLED) {
-                    state = KeyFlow.initial(store.hasKey(provider), store.model(provider))
+                    dispatch(KeyFlowEvent.CancelValidation)
                 } else {
                     dispatch(KeyFlowEvent.ValidationFailed(error.message ?: "provider"))
                 }
             } catch (error: Exception) {
-                dispatch(KeyFlowEvent.ValidationFailed(error.message ?: "network"))
+                if (gen == validationGen) {
+                    dispatch(KeyFlowEvent.ValidationFailed(error.message ?: "network"))
+                }
             }
         }
+    }
+
+    fun cancelValidation() {
+        validationGen++
+        client.cancel()
+        job?.cancel()
+        pendingKey = null
+        dispatch(KeyFlowEvent.CancelValidation)
     }
 
     fun validatePasted() {
         val key = keyText.trim()
         dispatch(KeyFlowEvent.SubmitKey(blank = key.isEmpty()))
-        if (state == KeyFlowState.Validating) fetchModels(key)
+        if (state is KeyFlowState.Validating) fetchModels(key)
     }
 
     fun choose(modelId: String, manual: Boolean) {
@@ -354,7 +376,7 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
                     color = Palette.muted, fontSize = 12.sp,
                 )
             }
-            KeyFlowState.Validating -> {
+            is KeyFlowState.Validating -> {
                 Row(
                     Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
                         .background(Palette.surface).padding(16.dp),
@@ -368,10 +390,7 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
                         modifier = Modifier.weight(1f),
                     )
                     OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = {
-                        client.cancel()
-                        job?.cancel()
-                        dispatch(KeyFlowEvent.CancelValidation)
-                        state = KeyFlow.initial(store.hasKey(provider), store.model(provider))
+                        cancelValidation()
                     }) { Text(stringResource(R.string.common_cancel)) }
                 }
             }
@@ -472,7 +491,7 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
                         justSaved = false
                         testStatus = null
                         dispatch(KeyFlowEvent.FetchModels)
-                        if (state == KeyFlowState.Validating) {
+                        if (state is KeyFlowState.Validating) {
                             store.key(provider)?.let { fetchModels(it) }
                                 ?: dispatch(KeyFlowEvent.ValidationFailed(removedText))
                         }
@@ -484,7 +503,7 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
                         justSaved = false
                         testStatus = null
                         dispatch(KeyFlowEvent.FetchModels)
-                        if (state == KeyFlowState.Validating) {
+                        if (state is KeyFlowState.Validating) {
                             store.key(provider)?.let { fetchModels(it) }
                                 ?: dispatch(KeyFlowEvent.ValidationFailed(removedText))
                         }
@@ -498,13 +517,15 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
                                 testStatus = try {
                                     val key = store.key(provider)
                                     if (key.isNullOrBlank()) {
-                                        null
+                                        removedText
                                     } else {
                                         withContext(Dispatchers.IO) {
                                             ChatClient().test(provider, key, current.model)
                                         }
                                         keyWorks
                                     }
+                                } catch (error: CancellationException) {
+                                    throw error
                                 } catch (error: Exception) {
                                     error.message
                                 } finally {
@@ -572,6 +593,7 @@ private fun PixabayKeyPage(onDone: () -> Unit) {
     var justSaved by remember { mutableStateOf(false) }
     var removed by remember { mutableStateOf(false) }
     var confirmingRemove by remember { mutableStateOf(false) }
+    var validationGen by remember { mutableIntStateOf(0) }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = onDone) {
@@ -655,11 +677,13 @@ private fun PixabayKeyPage(onDone: () -> Unit) {
                 val key = keyText.trim()
                 validating = true
                 error = null
+                val gen = ++validationGen
                 scope.launch {
                     try {
                         withContext(Dispatchers.IO) {
                             AssetsClient.testPixabay(key, context.cacheDir)
                         }
+                        if (gen != validationGen) return@launch
                         // Saved as a consequence of validating, like the
                         // providers: a key that fails is never stored.
                         store.setPixabayKey(key)
@@ -667,12 +691,14 @@ private fun PixabayKeyPage(onDone: () -> Unit) {
                         keyText = ""
                         justSaved = true
                         removed = false
+                    } catch (failure: CancellationException) {
+                        throw failure
                     } catch (failure: AssetException) {
-                        error = failure.message
+                        if (gen == validationGen) error = failure.message
                     } catch (failure: Exception) {
-                        error = failure.message
+                        if (gen == validationGen) error = failure.message
                     } finally {
-                        validating = false
+                        if (gen == validationGen) validating = false
                     }
                 }
             },

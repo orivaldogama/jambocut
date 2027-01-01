@@ -109,7 +109,9 @@ import app.concat.editor.ui.theme.Motion
 import app.concat.editor.ui.theme.Radii
 import app.concat.editor.ui.theme.Spacing
 import app.concat.editor.ui.ChatArrangement
+import app.concat.editor.ui.ProjectUiState
 import app.concat.editor.ui.chatArrangement
+import app.concat.editor.ui.resolveSavedFormat
 import app.concat.editor.ui.windowClass
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -179,13 +181,29 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     var exporting by remember { mutableStateOf(false) }
     // Social safe-area guides over the preview: off until a preset is picked
     // in the Redes panel, and only a guide — the export is untouched.
-    var socialPreset by remember { mutableStateOf(SocialPresets.all.first()) }
+    // The preset is the project's own: the one it was born with, or
+    // the last one picked in Redes for it.
+    val projectUiState = remember { ProjectUiState(application) }
+    var socialPreset by remember {
+        mutableStateOf(
+            SocialPresets.all.firstOrNull {
+                it.id == resolveSavedFormat(
+                    projectUiState.socialPresetId(path) ?: projectUiState.formatId(path),
+                    SocialPresets.all.map { preset -> preset.id }.toSet(),
+                    bySizeId = null,
+                )
+            } ?: SocialPresets.all.first(),
+        )
+    }
     var socialGuides by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var allTools by remember { mutableStateOf(false) }
     // The project agent: one chat, floating over the editor; every
     // tool it runs refreshes the timeline and preview at once.
     val agent = rememberAgentChat(path) { model.refreshAfterAgentEdit() }
+    DisposableEffect(agent) {
+        onDispose { agent.dispose() }
+    }
     var fullscreen by remember { mutableStateOf(false) }
     var inlineEdit by remember { mutableStateOf<String?>(null) }
 
@@ -208,6 +226,12 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
             agent.visible -> agent.hide()
             inlineEdit != null -> inlineEdit = null
             fullscreen -> fullscreen = false
+            // Back stops a voiceover take instead of leaving it
+            // recording behind a closed panel.
+            panel == Panel.Voiceover -> {
+                voiceover.discard()
+                panel = null
+            }
             panel != null -> panel = null
             ui.selected != null -> model.select(null)
             menu != Menu.Root -> menu = Menu.Root
@@ -308,7 +332,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 TopBar(
                 name = view?.name ?: "",
                 resolution = view?.let { resolutionLabel(it) } ?: "",
-                canExport = view != null && view.clips.isNotEmpty(),
+                canExport = view != null && view.clips.isNotEmpty() && !ui.busy && !ui.closing,
                 onClose = { model.close(onClosed) },
                 onRename = { renaming = true },
                 onExport = { exporting = true },
@@ -344,6 +368,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                 model.pause()
                                 inlineEdit = it
                             },
+                            liveResetKey = ui.editFailures,
                         )
                         inlineEdit?.let { id ->
                             view.clip(id)?.let { clip ->
@@ -357,6 +382,29 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                     inlineEdit = null
                                 })
                             }
+                        }
+                    }
+                }
+                if (view == null) {
+                    // Restored or opened onto a project that would not
+                    // open: the cause and a way to try again, not a
+                    // blank editor.
+                    Column(
+                        Modifier.align(Alignment.Center).padding(horizontal = Spacing.xl),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(Spacing.md),
+                    ) {
+                        Text(
+                            ui.openError ?: stringResource(R.string.phoneCommon_loading),
+                            style = ConcatType.body,
+                            color = ConcatColors.fgMuted,
+                            textAlign = TextAlign.Center,
+                        )
+                        if (ui.openError != null) {
+                            AccentButton(
+                                stringResource(R.string.phoneAi_retry),
+                                model::retryOpen,
+                            )
                         }
                     }
                 }
@@ -379,8 +427,8 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 position = ui.position,
                 duration = view?.duration ?: 0.0,
                 playing = ui.playing,
-                canUndo = view?.canUndo == true,
-                canRedo = view?.canRedo == true,
+                canUndo = view?.canUndo == true && !ui.busy && !ui.closing,
+                canRedo = view?.canRedo == true && !ui.busy && !ui.closing,
                 keyframe = selected?.takeIf { it.placeable }?.let { clip ->
                     val at = ((ui.position - clip.start) / clip.duration.coerceAtLeast(1e-6)).coerceIn(0.0, 1.0)
                     clip.keyedAt(at, 0.5 / ((view?.fps ?: 30.0) * clip.duration.coerceAtLeast(1e-6)))
@@ -389,7 +437,7 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 onPlay = model::togglePlay,
                 onUndo = model::undo,
                 onRedo = model::redo,
-                onKeyframe = model::toggleKeyframe,
+                onKeyframe = { if (!ui.busy && !ui.closing) model.toggleKeyframe() },
                 onFullscreen = { fullscreen = !fullscreen },
               )
             },
@@ -429,13 +477,13 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                         Box(Modifier.fillMaxWidth()) {
                             val close = { panel = null }
                             when (shownPanel) {
-                                Panel.Speed -> selected?.let { SpeedPanel(it, model::setSpeed, close) }
-                                Panel.Volume -> selected?.let { VolumePanel(it, model::setVolume, model::toggleMute, close) }
-                                Panel.Opacity -> selected?.let { OpacityPanel(it, model::setOpacity, close) }
-                                Panel.Fade -> selected?.let { FadePanel(it, model::setFades, close) }
-                                Panel.Crop -> selected?.let { CropPanel(it, { patch -> model.setLook(R.string.clipInspector_crop, patch) }, close) }
-                                Panel.Mask -> selected?.let { MaskPanel(it, { patch -> model.setLook(R.string.mask_title, patch) }, close) }
-                                Panel.Animation -> selected?.let { AnimationPanel(it, { patch -> model.setLook(R.string.phoneClipLook_animation, patch) }, close) }
+                                Panel.Speed -> selected?.let { SpeedPanel(it, model::setSpeed, close, syncKey = ui.editFailures) }
+                                Panel.Volume -> selected?.let { VolumePanel(it, model::setVolume, model::toggleMute, close, syncKey = ui.editFailures) }
+                                Panel.Opacity -> selected?.let { OpacityPanel(it, model::setOpacity, close, syncKey = ui.editFailures) }
+                                Panel.Fade -> selected?.let { FadePanel(it, model::setFades, close, syncKey = ui.editFailures) }
+                                Panel.Crop -> selected?.let { CropPanel(it, { patch -> model.setLook(R.string.clipInspector_crop, patch) }, close, syncKey = ui.editFailures) }
+                                Panel.Mask -> selected?.let { MaskPanel(it, { patch -> model.setLook(R.string.mask_title, patch) }, close, syncKey = ui.editFailures) }
+                                Panel.Animation -> selected?.let { AnimationPanel(it, { patch -> model.setLook(R.string.phoneClipLook_animation, patch) }, close, syncKey = ui.editFailures) }
                                 Panel.TextNew -> TextPanel(null, { c, s, col, wt -> model.saveText(null, c, s, col, wt) }, close)
                                 Panel.TextEdit -> selected?.let { clip ->
                                     TextPanel(
@@ -457,7 +505,15 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                     catalogueAdjust = false
                                     catalogueShelf = Shelf.Transitions
                                 }, onClose = close)
-                                Panel.Aspect -> view?.let { v -> AspectPanel(v, { model.setAspect(it.width, it.height) }, close) }
+                                Panel.Aspect -> view?.let { v ->
+                                    AspectPanel(v, {
+                                        model.setAspect(
+                                            it.width, it.height,
+                                            app.concat.editor.agent.ProjectFormats
+                                                .bySize(it.width, it.height)?.id,
+                                        )
+                                    }, close)
+                                }
                                 Panel.Background -> BackgroundPanel(model::setBackground, close)
                                 Panel.Cover -> CoverPanel(
                                     ui.cover,
@@ -468,8 +524,13 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                                     onClose = close,
                                 )
                                 Panel.Social -> SocialPanel(
+                                    projectPath = path,
                                     preset = socialPreset,
-                                    onPreset = { socialPreset = it; socialGuides = true },
+                                    onPreset = {
+                                        socialPreset = it
+                                        socialGuides = true
+                                        projectUiState.setSocialPresetId(path, it.id)
+                                    },
                                     guides = socialGuides,
                                     onGuides = { socialGuides = it },
                                     cover = ui.cover,
@@ -491,7 +552,16 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 }
             },
             tools = {
-                    Toolbar(tools, key = "${selected?.kind}-${selected != null}-$menu", onAll = { allTools = true })
+                    // While an edit lands, repeated taps do not queue
+                    // the same action again.
+                    val shownTools = if (ui.busy || ui.closing) {
+                        tools.map { tool ->
+                            Tool(tool.icon, tool.label, enabled = false, active = tool.active, onClick = tool.onClick)
+                        }
+                    } else {
+                        tools
+                    }
+                    Toolbar(shownTools, key = "${selected?.kind}-${selected != null}-$menu", onAll = { allTools = true })
             },
         )
         // The agent floats over the editor: icon button and toasts
@@ -512,7 +582,9 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
                 AgentChatSurface(agent, sidePanel = arrangement == ChatArrangement.SidePanel)
             }
         }
-        if (!fullscreen) {
+        // Fullscreen hides the button, never an approval: Allow/Deny
+        // stays reachable while the agent waits for it.
+        if (!fullscreen || agent.approval != null || agent.visible) {
             AgentFab(
                 agent,
                 Modifier.align(Alignment.BottomEnd)
@@ -522,7 +594,14 @@ fun EditorScreen(path: String, session: Int, onClosed: () -> Unit, startTool: St
     }
 
     if (allTools) {
-        AllToolsDialog(tools.filter { it.label.isNotEmpty() }) { allTools = false }
+        val dialogTools = tools.filter { it.label.isNotEmpty() }.let { list ->
+            if (ui.busy || ui.closing) {
+                list.map { Tool(it.icon, it.label, enabled = false, active = it.active, onClick = it.onClick) }
+            } else {
+                list
+            }
+        }
+        AllToolsDialog(dialogTools) { allTools = false }
     }
     catalogueShelf?.let { shelf ->
         CatalogueSheet(shelf, catalogue, model, catalogueAdjust, onDismiss = { catalogueShelf = null })

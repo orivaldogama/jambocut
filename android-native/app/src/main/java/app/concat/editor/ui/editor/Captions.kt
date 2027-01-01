@@ -69,12 +69,17 @@ import app.concat.editor.api.Clip
 import app.concat.editor.api.JobTracker
 import app.concat.editor.api.errorMessage
 import app.concat.editor.api.wasCancelled
+import android.os.SystemClock
 import app.concat.editor.concat
+import app.concat.editor.ui.InactivityWatchdog
 import app.concat.editor.ui.Palette
+import app.concat.editor.ui.PendingCancel
+import app.concat.editor.ui.errorCause
 import app.concat.editor.ui.components.ToolPanel
 import app.concat.editor.ui.theme.ConcatColors
 import app.concat.editor.ui.timecode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -116,6 +121,8 @@ fun captionLayout(choice: String): JSONObject? = when (choice) {
 
 data class CaptionsUi(
     val step: CaptionsStep = CaptionsStep.Setup,
+    /** The corrected words are being placed; the panel confirms only when they land. */
+    val placing: Boolean = false,
     val clipId: String? = null,
     val model: String? = null,
     val language: String? = null,
@@ -139,6 +146,9 @@ class CaptionsViewModel(application: Application, private val path: String) : An
     private val _ui = MutableStateFlow(CaptionsUi())
     val ui: StateFlow<CaptionsUi> = _ui
     private val tracker = JobTracker("captions", ::handle)
+    private val watchdog = InactivityWatchdog(EditorViewModel.JOB_SILENCE_MS)
+    private val pendingCancel = PendingCancel()
+    private var watch: Job? = null
 
     init {
         viewModelScope.launch { api.rawEvents.collect { tracker.offer(it) } }
@@ -150,10 +160,13 @@ class CaptionsViewModel(application: Application, private val path: String) : An
     }
 
     private fun handle(event: JSONObject) {
+        watchdog.touch(SystemClock.uptimeMillis())
         when (event.optString("event")) {
             "captions.progress" -> _ui.update { it.copy(stage = event.optString("stage"), fraction = event.optDouble("fraction", 0.0).toFloat()) }
             "captions.done" -> {
                 tracker.stop()
+                watch?.cancel()
+                watchdog.reset()
                 val segments = CaptionSegment.list(event.optJSONArray("segments"))
                 _ui.update {
                     it.copy(
@@ -165,6 +178,8 @@ class CaptionsViewModel(application: Application, private val path: String) : An
             }
             "captions.failed" -> {
                 tracker.stop()
+                watch?.cancel()
+                watchdog.reset()
                 _ui.update { it.copy(step = CaptionsStep.Setup, error = if (event.wasCancelled()) null else event.errorMessage(t(R.string.phoneJobs_didNotWork))) }
             }
         }
@@ -181,35 +196,65 @@ class CaptionsViewModel(application: Application, private val path: String) : An
 
     fun transcribe() {
         val now = _ui.value
+        if (now.step == CaptionsStep.Hearing) return
         val clip = now.clipId ?: return
         val model = now.model ?: return
         _ui.update { it.copy(step = CaptionsStep.Hearing, stage = "starting", fraction = 0f, error = null) }
         tracker.expect()
+        pendingCancel.reset()
+        watchdog.touch(SystemClock.uptimeMillis())
+        watchJob()
         viewModelScope.launch {
             try {
                 tracker.start(api.captionsTranscribe(path, clip, model, now.language))
+                if (pendingCancel.onJobKnown()) cancel()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 tracker.stop()
-                _ui.update { it.copy(step = CaptionsStep.Setup, error = error.message ?: t(R.string.phoneCaptions_didNotStart)) }
+                watch?.cancel()
+                watchdog.reset()
+                _ui.update { it.copy(step = CaptionsStep.Setup, error = errorCause(error, t(R.string.phoneCaptions_didNotStart))) }
+            }
+        }
+    }
+
+    /** A job that says nothing for a while is cancelled and said so, not spun on forever. */
+    private fun watchJob() {
+        watch?.cancel()
+        watch = viewModelScope.launch {
+            while (true) {
+                delay(5_000)
+                if (_ui.value.step != CaptionsStep.Hearing) break
+                if (watchdog.expired(SystemClock.uptimeMillis())) {
+                    val job = tracker.job
+                    tracker.stop()
+                    watchdog.reset()
+                    _ui.update { it.copy(step = CaptionsStep.Setup, error = t(R.string.phoneJobs_timedOut)) }
+                    if (job != null) runCatching { api.captionsCancel(job) }
+                    break
+                }
             }
         }
     }
 
     fun cancel() {
-        val job = tracker.job
-        if (job == null) {
-            tracker.stop()
+        if (!pendingCancel.request(tracker.job != null)) {
+            // The job's name has not come back yet: cancel it when it does.
             _ui.update { it.copy(step = CaptionsStep.Setup) }
             return
         }
+        val job = tracker.job ?: return
         viewModelScope.launch {
             try {
                 api.captionsCancel(job)
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 tracker.stop()
-                _ui.update { it.copy(step = CaptionsStep.Setup) }
+                watch?.cancel()
+                watchdog.reset()
+                _ui.update { it.copy(step = CaptionsStep.Setup, error = errorCause(error, t(R.string.phoneJobs_didNotWork))) }
             }
         }
     }
@@ -220,15 +265,28 @@ class CaptionsViewModel(application: Application, private val path: String) : An
 
     fun discard() = _ui.update { it.copy(step = CaptionsStep.Setup, segments = emptyList()) }
 
-    /** The words, as corrected, over their clip as titles. */
+    /**
+     * The words, as corrected, over their clip as titles. The review
+     * stays until the edit lands; a failure keeps the words and shows
+     * its cause here instead of discarding them.
+     */
     fun place(editor: EditorViewModel, done: () -> Unit) {
         val now = _ui.value
+        if (now.placing) return
         val clip = now.clipId ?: return
         val segments = now.segments.filter { it.text.isNotBlank() }
         if (segments.isEmpty()) return
-        editor.edit(t(R.string.captions_captions)) { api.captionsPlace(path, clip, segments, "bottom", "medium", now.style, captionLayout(now.layout)) }
-        _ui.update { it.copy(step = CaptionsStep.Setup, segments = emptyList()) }
-        done()
+        _ui.update { it.copy(placing = true, error = null) }
+        editor.edit(
+            t(R.string.captions_captions),
+            onResult = { landed, cause ->
+                _ui.update {
+                    if (landed) it.copy(placing = false, step = CaptionsStep.Setup, segments = emptyList())
+                    else it.copy(placing = false, error = cause ?: t(R.string.phoneJobs_didNotWork))
+                }
+                if (landed) done()
+            },
+        ) { api.captionsPlace(path, clip, segments, "bottom", "medium", now.style, captionLayout(now.layout)) }
     }
 }
 
@@ -245,8 +303,7 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
     // A SubRip file, placed low on the frame at the middle size.
     val pickSubtitles = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            editor.importSubtitles(uri)
-            onDismiss()
+            editor.importSubtitles(uri) { landed, _ -> if (landed) onDismiss() }
         }
     }
     LaunchedEffect(Unit) { store.refresh() }
@@ -330,9 +387,9 @@ fun CaptionsSheet(captions: CaptionsViewModel, editor: EditorViewModel, preferCl
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = captions::discard, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.phoneCaptions_discard)) }
+                        OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = captions::discard, enabled = !ui.placing, modifier = Modifier.weight(1f)) { Text(stringResource(R.string.phoneCaptions_discard)) }
                         Button(shape = RoundedCornerShape(4.dp), onClick = { captions.place(editor, onDismiss) },
-                            enabled = ui.segments.any { it.text.isNotBlank() },
+                            enabled = !ui.placing && ui.segments.any { it.text.isNotBlank() },
                             modifier = Modifier.weight(1f),
                         ) { Text(stringResource(R.string.phoneCaptions_place)) }
                     }

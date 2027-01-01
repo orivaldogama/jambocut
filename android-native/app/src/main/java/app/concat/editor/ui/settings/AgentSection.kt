@@ -45,6 +45,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.concat.editor.R
 import app.concat.editor.agent.McpService
+import app.concat.editor.agent.needsNotificationPermission
+import app.concat.editor.agent.rememberNotificationPermissionRequester
 import app.concat.editor.agent.PairingQr
 import app.concat.editor.concat
 import app.concat.editor.ui.Palette
@@ -66,11 +68,20 @@ fun AgentConnectionSection() {
     val pairedClients by app.mcp.pairedClients.collectAsStateWithLifecycle()
     var pairing by remember { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
+    // Read fresh when the pairing sheet opens: the network (and with
+    // it the address) may have changed since the server started.
+    var pairingEndpoint by remember { mutableStateOf<String?>(null) }
 
+    val askNotifications = rememberNotificationPermissionRequester { }
     fun setRunning(on: Boolean) {
         if (on) {
+            // Pairing approval arrives as a notification; ask before
+            // it is needed, but start either way (the in-app card works).
+            if (needsNotificationPermission(context)) askNotifications()
             ContextCompat.startForegroundService(context, Intent(context, McpService::class.java))
         } else {
+            pairing = false
+            copied = false
             context.startService(Intent(context, McpService::class.java).setAction(McpService.ACTION_STOP))
         }
     }
@@ -141,10 +152,10 @@ fun AgentConnectionSection() {
             Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.phoneAgent_pairQuestion, pending.client), color = Palette.text, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { app.mcp.decidePair(true) }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { app.mcp.decidePair(pending.id, true) }, modifier = Modifier.weight(1f)) {
                         Text(stringResource(R.string.phoneAgent_allow))
                     }
-                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { app.mcp.decidePair(false) }, modifier = Modifier.weight(1f)) {
+                    OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { app.mcp.decidePair(pending.id, false) }, modifier = Modifier.weight(1f)) {
                         Text(stringResource(R.string.phoneAgent_deny))
                     }
                 }
@@ -191,6 +202,7 @@ fun AgentConnectionSection() {
                 .clickable {
                     if (!status.running) setRunning(true)
                     pairing = !pairing
+                    if (pairing) pairingEndpoint = app.mcp.endpoint()
                 },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
@@ -199,7 +211,7 @@ fun AgentConnectionSection() {
         }
 
         if (pairing && status.running) {
-            val endpoint = status.endpoint ?: app.mcp.endpoint()
+            val endpoint = pairingEndpoint ?: status.endpoint
             Column(
                 Modifier.fillMaxWidth().padding(vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -226,7 +238,13 @@ fun AgentConnectionSection() {
                         }) {
                             Text(stringResource(if (copied) R.string.phoneAgent_tokenCopied else R.string.phoneAgent_copyToken))
                         }
-                        OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = { app.mcp.revoke() }) {
+                        OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = {
+                            // Revoke stops the server and its service;
+                            // the sheet and copied state go with it.
+                            pairing = false
+                            copied = false
+                            app.mcp.revoke()
+                        }) {
                             Text(stringResource(R.string.phoneAgent_revokeToken))
                         }
                     }

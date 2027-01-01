@@ -226,17 +226,41 @@ impl Backend for Headless {
 /// phone app's editor, so an agent and the screen edit the same open
 /// projects through the same locks. Requests run one at a time under the
 /// lock, as the interface's own calls do.
+///
+/// Attached once, with the roots writes are confined to - the app's own
+/// folders and where its projects live - and cloned per message.
+/// Cloning takes no lock, so a message that needs no backend (`ping`,
+/// `tools/list`) is never stuck behind a long dispatch holding it.
+#[derive(Clone)]
 pub struct Shared {
     api: Arc<Mutex<Api>>,
+    roots: Vec<PathBuf>,
 }
 
 impl Shared {
-    /// A backend over `api`, which the caller keeps using itself.
-    pub fn new(api: Arc<Mutex<Api>>) -> Shared {
-        api.lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .add_capability("mcp");
-        Shared { api }
+    /// A backend over `api`, which the caller keeps using itself, with
+    /// every write confined to `roots` (see
+    /// [`Api::restrict_writes_to`]). The confinement is the API's own,
+    /// so the interface sharing it writes under the same roots - which
+    /// is why they are the app's folders, not the agent's alone. An
+    /// empty `roots` confines nothing and is wrong for a socket: the
+    /// caller names the app's folders.
+    pub fn attach(api: Arc<Mutex<Api>>, roots: Vec<PathBuf>) -> Shared {
+        let roots: Vec<PathBuf> = roots
+            .into_iter()
+            .map(|root| root.canonicalize().unwrap_or(root))
+            .collect();
+        {
+            let mut api = api.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            api.add_capability("mcp");
+            api.restrict_writes_to(roots.clone());
+        }
+        Shared { api, roots }
+    }
+
+    /// The roots writes are confined to.
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
     }
 }
 
@@ -266,6 +290,55 @@ impl Backend for Shared {
     }
 
     fn describe(&self) -> Value {
-        serde_json::json!({ "mode": "shared" })
+        let roots: Vec<String> = self
+            .roots
+            .iter()
+            .map(|root| root.display().to_string())
+            .collect();
+        serde_json::json!({ "mode": "shared", "writesUnder": roots })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use concat_api::AppDirs;
+
+    #[test]
+    fn shared_writes_stay_under_the_roots_it_was_attached_with() {
+        let dir = tempfile::tempdir().expect("a scratch folder");
+        let inside = dir.path().join("projects");
+        let outside = dir.path().join("elsewhere");
+        std::fs::create_dir_all(&inside).expect("inside");
+        std::fs::create_dir_all(&outside).expect("outside");
+        let api = Api::with_dirs(
+            AppDirs {
+                config: dir.path().join("config"),
+                data: dir.path().join("data"),
+            },
+            Arc::new(|_| {}),
+        );
+        let mut shared = Shared::attach(Arc::new(Mutex::new(api)), vec![inside.clone()]);
+        let create = |location: &std::path::Path| Request::ProjectCreate {
+            location: location.to_string_lossy().into_owned(),
+            name: "Agent".to_owned(),
+            video: None,
+        };
+        let refused = shared.call(create(&outside));
+        assert!(refused.is_err(), "a write outside the roots went through");
+        assert!(
+            !outside.join("Agent").exists(),
+            "the refused project was made anyway"
+        );
+        shared
+            .call(create(&inside))
+            .expect("a write under the roots is allowed");
+        // Cloning for the next message takes no lock and keeps the roots.
+        let clone = shared.clone();
+        let root = inside.canonicalize().expect("the root exists");
+        assert_eq!(
+            clone.describe()["writesUnder"][0],
+            root.display().to_string()
+        );
     }
 }

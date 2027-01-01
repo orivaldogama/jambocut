@@ -83,8 +83,11 @@ class CatalogueViewModel(application: Application) : AndroidViewModel(applicatio
     private val _ui = MutableStateFlow(CatalogueUi())
     val ui: StateFlow<CatalogueUi> = _ui
 
+    private var loading = false
+
     fun load() {
-        if (_ui.value.loaded && _ui.value.error == null) return
+        if (loading || (_ui.value.loaded && _ui.value.error == null)) return
+        loading = true
         viewModelScope.launch {
             try {
                 val packages = api.catalogue()
@@ -92,7 +95,9 @@ class CatalogueViewModel(application: Application) : AndroidViewModel(applicatio
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                _ui.update { it.copy(loaded = true, error = error.message ?: getApplication<Application>().getString(R.string.phoneCatalogue_didNotLoad)) }
+                _ui.update { it.copy(loaded = true, error = app.concat.editor.ui.errorCause(error, getApplication<Application>().getString(R.string.phoneCatalogue_didNotLoad))) }
+            } finally {
+                loading = false
             }
         }
     }
@@ -177,7 +182,7 @@ fun CatalogueSheet(shelf: Shelf, catalogue: CatalogueViewModel, editor: EditorVi
                             Text(group, color = Palette.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
                         }
                         items(packages, key = { it.id }) { pkg ->
-                            PackageTile(pkg, enabled = clip != null || shelf == Shelf.Transitions) {
+                            PackageTile(pkg, enabled = !editorUi.busy && (clip != null || shelf == Shelf.Transitions)) {
                                 editor.applyPackage(pkg.kind, pkg.id, pkg.name)
                                 if (pkg.params.any { it.sliderable }) tab = 1
                             }
@@ -249,6 +254,17 @@ private fun LinkCard(clip: Clip, field: String, index: Int, link: AppliedEffect,
         mutableStateMapOf<String, Double>().apply { putAll(link.params) }
     }
     var enabled by remember(clip.id, field, index, link.id) { mutableStateOf(link.enabled) }
+    var dragging by remember(clip.id, field, index, link.id) { mutableStateOf(false) }
+    val editorUi by editor.ui.collectAsStateWithLifecycle()
+    // The document's knobs win again once the finger lifts, and at
+    // once when a live edit fails.
+    LaunchedEffect(link.params, link.enabled, editorUi.editFailures) {
+        if (!dragging) {
+            values.clear()
+            values.putAll(link.params)
+            enabled = link.enabled
+        }
+    }
     fun send() {
         val out = JSONObject(link.raw.toString())
         val params = JSONObject()
@@ -271,32 +287,42 @@ private fun LinkCard(clip: Clip, field: String, index: Int, link: AppliedEffect,
                     send()
                 })
             }
-            if (removable) TextButton(onClick = { editor.removeLink(clip.id, field, index) }) { Text(stringResource(R.string.common_remove)) }
+            if (removable) TextButton(onClick = { editor.removeLink(clip.id, field, index) }, enabled = !editorUi.busy) { Text(stringResource(R.string.common_remove)) }
         }
         val params = pkg?.params?.filter { it.sliderable && adjustable }.orEmpty()
         if (params.isEmpty()) SectionLabel(pkg?.description?.ifBlank { null } ?: stringResource(R.string.phoneCatalogue_nothingToAdjust))
         for (param in params) {
-            ParamControl(param, values[param.key] ?: param.default) {
-                values[param.key] = it
-                send()
-            }
+            ParamControl(
+                param, values[param.key] ?: param.default,
+                onChange = {
+                    dragging = true
+                    values[param.key] = it
+                    send()
+                },
+                onDone = { dragging = false },
+            )
         }
     }
 }
 
 /** One knob: a slider for a number, a switch for a flag, chips for a choice. */
 @Composable
-private fun ParamControl(param: ParamInfo, value: Double, onChange: (Double) -> Unit) {
+private fun ParamControl(
+    param: ParamInfo,
+    value: Double,
+    onChange: (Double) -> Unit,
+    onDone: () -> Unit = {},
+) {
     when (param.type) {
         "bool" -> Row(verticalAlignment = Alignment.CenterVertically) {
             Text(param.label, color = Palette.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
-            Switch(checked = value != 0.0, onCheckedChange = { onChange(if (it) 1.0 else 0.0) })
+            Switch(checked = value != 0.0, onCheckedChange = { onChange(if (it) 1.0 else 0.0); onDone() })
         }
         "enum" -> Column {
             SectionLabel(param.label)
             val options = param.values.indices.toList()
             val current = param.values.indexOfFirst { it == value }.coerceAtLeast(0)
-            ChoiceChips(options, current, { param.labels.getOrNull(it) ?: param.values[it].toString() }) { onChange(param.values[it]) }
+            ChoiceChips(options, current, { param.labels.getOrNull(it) ?: param.values[it].toString() }) { onChange(param.values[it]); onDone() }
         }
         else -> Column {
             val low = param.min.toFloat()
@@ -317,6 +343,7 @@ private fun ParamControl(param: ParamInfo, value: Double, onChange: (Double) -> 
                 },
                 valueRange = low..high,
                 steps = steps,
+                onValueChangeFinished = onDone,
             )
         }
     }

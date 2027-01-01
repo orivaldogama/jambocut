@@ -13,7 +13,9 @@ package app.concat.editor.agent
  */
 sealed interface KeyFlowState {
     data object NoKey : KeyFlowState
-    data object Validating : KeyFlowState
+
+    /** Validating; [resume] is where cancelling returns to. */
+    data class Validating(val resume: KeyFlowState = NoKey) : KeyFlowState
     data class Valid(val models: List<ProviderModel>) : KeyFlowState
     data class Invalid(val message: String) : KeyFlowState
     data class Saved(val model: String) : KeyFlowState
@@ -41,18 +43,18 @@ object KeyFlow {
                 state
             } else {
                 when (state) {
-                    KeyFlowState.NoKey, is KeyFlowState.Invalid -> KeyFlowState.Validating
+                    KeyFlowState.NoKey, is KeyFlowState.Invalid -> KeyFlowState.Validating()
                     else -> state
                 }
             }
         KeyFlowEvent.FetchModels ->
-            if (state is KeyFlowState.Saved) KeyFlowState.Validating else state
+            if (state is KeyFlowState.Saved) KeyFlowState.Validating(resume = state) else state
         is KeyFlowEvent.ValidationSucceeded ->
-            if (state == KeyFlowState.Validating) KeyFlowState.Valid(event.models) else state
+            if (state is KeyFlowState.Validating) KeyFlowState.Valid(event.models) else state
         is KeyFlowEvent.ValidationFailed ->
-            if (state == KeyFlowState.Validating) KeyFlowState.Invalid(event.message) else state
+            if (state is KeyFlowState.Validating) KeyFlowState.Invalid(event.message) else state
         KeyFlowEvent.CancelValidation ->
-            if (state == KeyFlowState.Validating) KeyFlowState.NoKey else state
+            if (state is KeyFlowState.Validating) state.resume else state
         is KeyFlowEvent.ChooseModel ->
             if (state is KeyFlowState.Valid && state.models.any { it.id == event.id }) {
                 KeyFlowState.Saved(event.id)

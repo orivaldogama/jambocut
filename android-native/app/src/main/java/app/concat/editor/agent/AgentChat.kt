@@ -43,8 +43,20 @@ class AgentChat(
 
     private val client = ChatClient()
     private val history = JSONArray()
+    private val historyLock = Any()
     private var toolsCache: Pair<AiProvider, JSONArray>? = null
-    private var running: Job? = null
+    @Volatile private var running: Job? = null
+
+    // Bumped by clear/cancel: a turn from an older generation must
+    // not append to the history or call the listener again, so a
+    // cleared chat is never resurrected by the turn it cancelled.
+    @Volatile private var generation = 0
+
+    // The last user text whose turn failed or was cancelled after it
+    // entered the history: retrying it resumes from the repaired
+    // history instead of duplicating the message and re-running the
+    // tools that already answered.
+    @Volatile private var retryText: String? = null
 
     val busy: Boolean get() = running?.isActive == true
 
@@ -70,8 +82,12 @@ class AgentChat(
 
     /** Forgets the conversation; the project memory stays. */
     fun clearHistory() {
+        generation++
+        retryText = null
         cancel()
-        while (history.length() > 1) history.remove(history.length() - 1)
+        synchronized(historyLock) {
+            while (history.length() > 1) history.remove(history.length() - 1)
+        }
         refreshSystemPrompt()
         memory?.clearHistory()
     }
@@ -79,10 +95,32 @@ class AgentChat(
     /** Soul and MEMORIA.md are re-read every turn, as promised. */
     private fun refreshSystemPrompt() {
         val prompt = assembleSystemPrompt(SYSTEM, memory?.soul, memory?.projectMemory())
-        if (history.length() == 0) {
-            history.put(JSONObject().put("role", "system").put("content", prompt))
-        } else {
-            history.put(0, JSONObject().put("role", "system").put("content", prompt))
+        synchronized(historyLock) {
+            if (history.length() == 0) {
+                history.put(JSONObject().put("role", "system").put("content", prompt))
+            } else {
+                history.put(0, JSONObject().put("role", "system").put("content", prompt))
+            }
+        }
+    }
+
+    /** Appends unless the turn that produced it was cleared away. */
+    private fun appendHistory(gen: Int, entry: JSONObject): Boolean =
+        synchronized(historyLock) {
+            if (gen != generation) return false
+            history.put(entry)
+            true
+        }
+
+    private fun repairHistory(gen: Int) {
+        synchronized(historyLock) {
+            if (gen == generation) {
+                repairToolHistory(
+                    history,
+                    "Not executed: the turn was stopped before this tool ran. " +
+                        "Do not assume it happened.",
+                )
+            }
         }
     }
 
@@ -109,64 +147,101 @@ class AgentChat(
             listener.onDone()
             return
         }
+        val gen = generation
         refreshSystemPrompt()
-        history.put(JSONObject().put("role", "user").put("content", text))
+        synchronized(historyLock) {
+            repairToolHistory(
+                history,
+                "Not executed: the turn was stopped before this tool ran. " +
+                    "Do not assume it happened.",
+            )
+            // A retry of the failed turn resumes: its user message and
+            // the tools that already answered are in the history.
+            if (retryText != text) {
+                history.put(JSONObject().put("role", "user").put("content", text))
+            }
+        }
+        var succeeded = false
         try {
             coroutineScope {
-                running = launch { turn(provider, model, apiKey, listener, approve) }
+                running = launch {
+                    succeeded = turn(gen, provider, model, apiKey, listener, approve)
+                }
                 running?.join()
             }
         } catch (_: CancellationException) {
-            listener.onError(ChatClient.CANCELLED)
+            if (gen == generation) listener.onError(ChatClient.CANCELLED)
         } finally {
+            repairHistory(gen)
+            if (gen == generation) retryText = if (succeeded) null else text
             running = null
             listener.onDone()
         }
     }
 
+    /** One turn; true when the model answered in words. */
     private suspend fun turn(
+        gen: Int,
         provider: AiProvider,
         model: String,
         apiKey: String,
         listener: Listener,
         approve: suspend (String, String) -> Boolean,
-    ) {
+    ): Boolean {
+        fun alive() = gen == generation
         try {
             val tools = tools(provider)
             repeat(MAX_ROUNDS) {
+                if (!alive()) return false
+                val snapshot = synchronized(historyLock) { JSONArray(history.toString()) }
                 val (message, usage) = withContext(Dispatchers.IO) {
-                    client.complete(provider, apiKey, model, history, tools, listener::onToken)
+                    client.complete(provider, apiKey, model, snapshot, tools) { piece ->
+                        if (alive()) listener.onToken(piece)
+                    }
                 }
+                if (!alive()) return false
                 usage?.let(listener::onUsage)
-                history.put(message)
+                if (!appendHistory(gen, message)) return false
                 val calls = toolCallsOf(message)
-                if (calls.isEmpty()) return
+                if (calls.isEmpty()) return true
                 for (call in calls) {
+                    if (!alive()) return false
                     val summary = summarize(call)
                     listener.onTool(call.name, summary)
-                    val result = if (call.name in NEEDS_APPROVAL && !approve(call.name, summary)) {
-                        listener.onToolDone(call.name, false)
+                    val result = if (needsApproval(call.name, call.arguments) &&
+                        !approve(call.name, summary)
+                    ) {
+                        if (alive()) listener.onToolDone(call.name, false)
                         "The user refused this action. Do not retry it; explain and ask."
                     } else {
                         val out = withContext(Dispatchers.IO) { runTool(call) }
-                        listener.onToolDone(call.name, !out.startsWith(ERROR_PREFIX))
+                        if (alive()) {
+                            listener.onToolDone(call.name, !out.startsWith(ERROR_PREFIX))
+                        }
                         out
                     }
-                    history.put(
-                        JSONObject()
-                            .put("role", "tool")
-                            .put("tool_call_id", call.id)
-                            .put("content", result),
-                    )
+                    if (!appendHistory(
+                            gen,
+                            JSONObject()
+                                .put("role", "tool")
+                                .put("tool_call_id", call.id)
+                                .put("content", result),
+                        )
+                    ) {
+                        return false
+                    }
                 }
             }
-            listener.onError(TOO_MANY_ROUNDS)
+            if (alive()) listener.onError(TOO_MANY_ROUNDS)
+            return false
         } catch (error: CancellationException) {
             throw error
         } catch (error: ProviderException) {
-            listener.onError(error.message ?: "provider")
+            if (alive()) listener.onError(error.message ?: "provider")
+            return false
         } catch (error: Exception) {
-            listener.onError(error.message ?: "agent")
+            if (alive()) listener.onError(error.message ?: "agent")
+            return false
         }
     }
 
@@ -174,9 +249,9 @@ class AgentChat(
     private fun runTool(call: ToolCall): String {
         val arguments = runCatching { JSONObject(call.arguments) }
             .getOrElse { return ERROR_PREFIX + "arguments are not JSON" }
-        // The open project is the chat's subject: fill its path in when
-        // the model left it out, so it cannot edit some other project.
-        if (!arguments.has("path")) arguments.put("path", projectPath)
+        // The open project is the chat's subject: its path replaces
+        // whatever the model wrote, so it cannot edit another project.
+        forceProjectPath(call.name, arguments, projectPath)
         val request = JSONObject()
             .put("jsonrpc", "2.0")
             .put("id", 1)
@@ -217,6 +292,11 @@ class AgentChat(
                 .put("jsonrpc", "2.0").put("id", 1)
                 .put("method", "tools/list").put("params", JSONObject())
             val reply = JSONObject(engine.mcpCall(request.toString()))
+            reply.optJSONObject("error")?.let { error ->
+                throw ProviderException(
+                    "tools/list: " + error.optString("message", "engine error"),
+                )
+            }
             val listed = reply.optJSONObject("result")?.optJSONArray("tools") ?: JSONArray()
             val out = JSONArray()
             for (i in 0 until listed.length()) {
@@ -235,6 +315,11 @@ class AgentChat(
             }
             out
         }
+        // An empty catalogue is an engine hiccup, not a fact worth
+        // caching for the rest of the chat's life.
+        if (!shouldCacheTools(built.length(), hasError = false)) {
+            throw ProviderException("tools/list: the editor returned no tools")
+        }
         toolsCache = provider to built
         return built
     }
@@ -242,7 +327,9 @@ class AgentChat(
     /** A short human line for the log and the approval card. */
     private fun summarize(call: ToolCall): String {
         val args = runCatching { JSONObject(call.arguments) }.getOrNull() ?: return call.name
-        val shown = args.keys().asSequence().filter { it != "path" }.take(3)
+        val approval = needsApproval(call.name, call.arguments)
+        val shown = args.keys().asSequence()
+            .filter { approval || it != "path" }.take(3)
             .joinToString(", ") { key -> "$key=${args.opt(key).toString().take(40)}" }
         return if (shown.isEmpty()) call.name else "${call.name}($shown)"
     }
@@ -253,9 +340,6 @@ class AgentChat(
         private const val ERROR_PREFIX = "ERROR: "
         private const val RESULT_LIMIT = 8_000
         private const val MAX_ROUNDS = 12
-
-        /** Removing, closing and exporting wait for the user's yes. */
-        private val NEEDS_APPROVAL = setOf("clips_remove", "project_close", "export_start")
 
         private val SYSTEM = """
             You are the editing agent inside JamboCut, a video editor.
@@ -269,49 +353,4 @@ class AgentChat(
             the user's language, briefly.
         """.trimIndent()
     }
-}
-
-/**
- * Gemini's schema dialect: no `anyOf`/`oneOf`/`format`/`default` and
- * `type` as one string. An `anyOf` collapses to its first non-null
- * branch, which is the shape the tool actually takes.
- */
-internal fun pruneSchema(schema: JSONObject): JSONObject {
-    val branch = schema.optJSONArray("anyOf") ?: schema.optJSONArray("oneOf")
-    if (branch != null) {
-        for (i in 0 until branch.length()) {
-            val option = branch.optJSONObject(i) ?: continue
-            if (option.optString("type") != "null") {
-                val merged = pruneSchema(option)
-                schema.optString("description").takeIf { it.isNotEmpty() }
-                    ?.let { merged.put("description", it) }
-                return merged
-            }
-        }
-    }
-    val out = JSONObject()
-    for (key in schema.keys()) {
-        if (key in setOf("anyOf", "oneOf", "format", "default", "additionalProperties", "\$schema")) {
-            continue
-        }
-        when (val value = schema.opt(key)) {
-            is JSONObject -> out.put(key, pruneSchema(value))
-            is JSONArray -> {
-                if (key == "type") {
-                    val first = (0 until value.length())
-                        .map { value.optString(it) }.firstOrNull { it != "null" }
-                    if (first != null) out.put(key, first)
-                } else {
-                    val items = JSONArray()
-                    for (i in 0 until value.length()) {
-                        val item = value.opt(i)
-                        items.put(if (item is JSONObject) pruneSchema(item) else item)
-                    }
-                    out.put(key, items)
-                }
-            }
-            else -> out.put(key, value)
-        }
-    }
-    return out
 }

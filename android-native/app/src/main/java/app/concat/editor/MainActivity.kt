@@ -5,6 +5,7 @@
 package app.concat.editor
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -25,6 +26,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -37,8 +40,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import app.concat.editor.engine.Wakefulness
 import app.concat.editor.ui.EngineFailedScreen
 import app.concat.editor.ui.editor.EditorScreen
@@ -52,12 +60,49 @@ import app.concat.editor.ui.theme.ConcatTheme
 import kotlinx.coroutines.launch
 
 /**
+ * One [ViewModelStore] per editor session, held by an activity
+ * ViewModel so rotation keeps the session and closing the editor
+ * clears it: session ViewModels (editor, captions, speech,
+ * voiceover, catalogue) never pile up in the activity's store,
+ * leaking a preview and scopes per project opened.
+ */
+class EditorSessionsViewModel : ViewModel() {
+    private val stores = mutableMapOf<String, ViewModelStore>()
+
+    fun owner(key: String): ViewModelStoreOwner {
+        val store = stores.getOrPut(key) { ViewModelStore() }
+        return object : ViewModelStoreOwner {
+            override val viewModelStore: ViewModelStore get() = store
+        }
+    }
+
+    fun clear(key: String) {
+        stores.remove(key)?.clear()
+    }
+
+    override fun onCleared() {
+        stores.values.forEach { it.clear() }
+        stores.clear()
+    }
+}
+
+/**
  * Projects and settings, with a bottom bar between them; each
  * project opens its own editor. No editor tab opening some random
  * project, and no agent button on the cards.
  */
 class MainActivity : ComponentActivity() {
     override fun attachBaseContext(newBase: Context) = super.attachBaseContext(AppLanguage.wrap(newBase))
+
+    /** A project asked for while the activity already runs (adb, a relaunch). */
+    private var pendingOpen by mutableStateOf<Pair<String, String?>?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val opening = intent.getStringExtra("open") ?: return
+        pendingOpen = opening to intent.getStringExtra("tool")
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -84,6 +129,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        val sessions = ViewModelProvider(this)[EditorSessionsViewModel::class.java]
         setContent {
             ConcatTheme {
                 var open by rememberSaveable { mutableStateOf(opening) }
@@ -91,12 +137,32 @@ class MainActivity : ComponentActivity() {
                 // A new editor each time a project opens, even the same one again.
                 var session by rememberSaveable { mutableIntStateOf(0) }
                 var settings by rememberSaveable { mutableStateOf(false) }
+                var creatingProject by rememberSaveable { mutableStateOf(false) }
+                // A new intent while running opens its project in a
+                // fresh session, clearing the old one's ViewModels.
+                val pending = pendingOpen
+                LaunchedEffect(pending) {
+                    if (pending != null) {
+                        open?.let { sessions.clear("$it#$session") }
+                        session += 1
+                        tool = pending.second
+                        open = pending.first
+                        settings = false
+                        pendingOpen = null
+                    }
+                }
                 val path = open
                 if (path != null) {
-                    EditorScreen(path, session, onClosed = {
-                        open = null
-                        tool = null
-                    }, startTool = tool)
+                    val sessionKey = "$path#$session"
+                    CompositionLocalProvider(
+                        LocalViewModelStoreOwner provides sessions.owner(sessionKey),
+                    ) {
+                        EditorScreen(path, session, onClosed = {
+                            open = null
+                            tool = null
+                            sessions.clear(sessionKey)
+                        }, startTool = tool)
+                    }
                 } else {
                     Column(Modifier.fillMaxSize().background(ConcatColors.page)) {
                         Box(Modifier.weight(1f)) {
@@ -110,11 +176,15 @@ class MainActivity : ComponentActivity() {
                                         open = project
                                     },
                                     onSettings = { settings = true },
+                                    onCreatingChange = { creatingProject = it },
                                 )
                             }
                         }
                         BottomBar(
                             settings = settings,
+                            // The new-project screen is not abandoned
+                            // by the bottom bar while it is up.
+                            enabled = !creatingProject,
                             onProjects = { settings = false },
                             onSettings = { settings = true },
                         )
@@ -127,7 +197,12 @@ class MainActivity : ComponentActivity() {
 
 /** Projetos | Config, hairline above, purple on the chosen one. */
 @Composable
-private fun BottomBar(settings: Boolean, onProjects: () -> Unit, onSettings: () -> Unit) {
+private fun BottomBar(
+    settings: Boolean,
+    enabled: Boolean = true,
+    onProjects: () -> Unit,
+    onSettings: () -> Unit,
+) {
     Column(Modifier.fillMaxWidth().background(ConcatColors.launchPanel).navigationBarsPadding()) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(ConcatColors.line))
         Row(Modifier.fillMaxWidth().height(60.dp)) {
@@ -135,6 +210,7 @@ private fun BottomBar(settings: Boolean, onProjects: () -> Unit, onSettings: () 
                 label = stringResource(R.string.phoneProjects_projects),
                 icon = ConcatIcons.Rows,
                 chosen = !settings,
+                enabled = enabled,
                 onClick = onProjects,
                 modifier = Modifier.weight(1f),
             )
@@ -142,6 +218,7 @@ private fun BottomBar(settings: Boolean, onProjects: () -> Unit, onSettings: () 
                 label = stringResource(R.string.common_settings),
                 icon = ConcatIcons.Settings,
                 chosen = settings,
+                enabled = enabled,
                 onClick = onSettings,
                 modifier = Modifier.weight(1f),
             )
@@ -154,12 +231,13 @@ private fun BottomTab(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     chosen: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tint = if (chosen) ConcatColors.accent else ConcatColors.fgDim
     Column(
-        modifier.clickable(onClick = onClick).padding(vertical = 8.dp),
+        modifier.clickable(enabled = enabled, onClick = onClick).padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {

@@ -4,11 +4,10 @@
 package app.concat.editor.agent
 
 import android.content.Context
+import android.content.Intent
 import android.util.Log
 import app.concat.editor.R
 import app.concat.editor.engine.EngineBridge
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -16,23 +15,21 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
 import java.security.SecureRandom
-import kotlinx.coroutines.CompletableDeferred
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
-
-/** A pairing request waiting for the user's decision on the phone. */
-data class PairRequest(val id: String, val client: String, val expiresAt: Long)
-
-/** A client the user approved; only the credential's hash is kept. */
-data class PairedClient(val id: String, val name: String, val createdAt: Long)
 
 /** What the settings screen shows about the remote-control server. */
 data class McpStatus(
@@ -58,160 +55,200 @@ data class McpStatus(
  *
  * The socket listens on the local network so a tunnel or Tailscale can
  * reach it; it is plain HTTP, so it must never be exposed to the internet
- * as it is. The token is the only credential: revoking mints a new one and
- * stops the server.
+ * as it is. Revoking mints a new token, forgets every paired client,
+ * stops the server and its foreground service.
  */
 class McpServer(private val context: Context, private val engine: EngineBridge) {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    private val scope = CoroutineScope(Dispatchers.IO)
-    private var socket: ServerSocket? = null
+
+    // Supervisor: one connection's failure never cancels the others,
+    // the accept loop, or a pairing waiting for its decision.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val lifecycleLock = Any()
+    private val clientsLock = Any()
+    private val tokenLock = Any()
+    @Volatile private var socket: ServerSocket? = null
     private var accepting: Job? = null
+    private val activeClients: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
+    private val connectionCount = AtomicInteger(0)
 
     private val _status = MutableStateFlow(McpStatus())
     val status: StateFlow<McpStatus> = _status
 
-    private val _pendingPair = MutableStateFlow<PairRequest?>(null)
-    val pendingPair: StateFlow<PairRequest?> = _pendingPair
+    private val pairGate = PairGate(PAIR_TTL_MS, PAIR_MIN_INTERVAL_MS)
+    val pendingPair: StateFlow<PairRequest?> = pairGate.pending
 
     private val _pairedClients = MutableStateFlow(loadClients().map { it.toPublic() })
     val pairedClients: StateFlow<List<PairedClient>> = _pairedClients
 
-    private var pairDecision: CompletableDeferred<Boolean>? = null
-    private var lastPairAt = 0L
-
     /** The pairing token, minted on first use and kept in app-private prefs. */
-    fun token(): String {
+    fun token(): String = synchronized(tokenLock) {
         prefs.getString(KEY_TOKEN, null)?.let { return it }
         val minted = mint()
-        prefs.edit().putString(KEY_TOKEN, minted).apply()
-        return minted
+        prefs.edit().putString(KEY_TOKEN, minted).commit()
+        minted
     }
 
-    /** Revokes the token: a new one replaces it and the server stops. */
+    /**
+     * Revokes everything: a new token, every paired client forgotten,
+     * the server stopped and the foreground service with it, so the
+     * settings screen, the notification and the socket agree.
+     */
     fun revoke() {
+        synchronized(clientsLock) {
+            synchronized(tokenLock) {
+                prefs.edit()
+                    .putString(KEY_TOKEN, mint())
+                    .remove(KEY_CLIENTS)
+                    .commit()
+            }
+            _pairedClients.value = emptyList()
+        }
         stop()
-        prefs.edit().putString(KEY_TOKEN, mint()).apply()
+        runCatching { context.stopService(Intent(context, McpService::class.java)) }
     }
 
     fun start() {
-        if (socket != null) return
-        try {
-            val server = ServerSocket(PORT)
-            socket = server
-            _status.value = McpStatus(running = true, endpoint = endpoint())
-            accepting = scope.launch {
-                while (!server.isClosed) {
-                    val client = try {
-                        server.accept()
-                    } catch (_: Exception) {
-                        break
+        synchronized(lifecycleLock) {
+            if (socket != null) return
+            try {
+                val server = ServerSocket(PORT)
+                socket = server
+                _status.value = McpStatus(running = true, endpoint = endpoint())
+                accepting = scope.launch {
+                    while (!server.isClosed) {
+                        val client = try {
+                            server.accept()
+                        } catch (_: Exception) {
+                            break
+                        }
+                        if (connectionCount.incrementAndGet() > MAX_CONNECTIONS) {
+                            connectionCount.decrementAndGet()
+                            runCatching {
+                                client.getOutputStream().write(
+                                    (
+                                        "HTTP/1.1 503\r\nContent-Length: 0\r\n" +
+                                            "Connection: close\r\n\r\n"
+                                        ).toByteArray(Charsets.UTF_8),
+                                )
+                            }
+                            runCatching { client.close() }
+                            continue
+                        }
+                        activeClients += client
+                        launch {
+                            try {
+                                serve(client)
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (error: Exception) {
+                                Log.w(TAG, "MCP connection failed", error)
+                            } finally {
+                                activeClients -= client
+                                connectionCount.decrementAndGet()
+                                runCatching { client.close() }
+                            }
+                        }
                     }
-                    launch { serve(client) }
                 }
+                Log.i(TAG, "MCP listening on port $PORT")
+            } catch (error: Exception) {
+                Log.e(TAG, "MCP would not start", error)
+                socket = null
+                _status.value =
+                    McpStatus(
+                        error = error.message
+                            ?: context.getString(R.string.phoneAgent_portError, PORT),
+                    )
             }
-            Log.i(TAG, "MCP listening on port $PORT")
-        } catch (error: Exception) {
-            Log.e(TAG, "MCP would not start", error)
-            _status.value =
-                McpStatus(
-                    error = error.message
-                        ?: context.getString(R.string.phoneAgent_portError, PORT),
-                )
         }
     }
 
+    /**
+     * Stops listening, refuses and clears any pairing at once, and
+     * closes every active connection so no request outlives the stop.
+     */
     fun stop() {
-        decidePair(false)
-        accepting?.cancel()
-        accepting = null
-        try {
-            socket?.close()
-        } catch (_: Exception) {
+        pairGate.clear()
+        synchronized(lifecycleLock) {
+            accepting?.cancel()
+            accepting = null
+            try {
+                socket?.close()
+            } catch (_: Exception) {
+            }
+            socket = null
         }
-        socket = null
+        activeClients.forEach { runCatching { it.close() } }
         _status.value = McpStatus()
     }
 
-    /** `http://<wifi address>:8765/mcp`, or null with no local network. */
+    val running: Boolean get() = socket != null
+
+    /** `http://<lan or tailscale address>:8765/mcp`, or null with neither. */
     fun endpoint(): String? {
         val address = localAddress() ?: return null
         return "http://$address:$PORT/mcp"
     }
 
     private suspend fun serve(client: Socket) {
-        client.use { socket ->
-            socket.soTimeout = TIMEOUT_MS
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-            val requestLine = reader.readLine() ?: return
-            val parts = requestLine.split(" ")
-            val method = parts.getOrNull(0).orEmpty()
-            val path = parts.getOrNull(1).orEmpty()
-            var length = 0
-            var authorization: String? = null
-            var origin: String? = null
-            var accept: String? = null
-            while (true) {
-                val line = reader.readLine() ?: break
-                if (line.isEmpty()) break
-                val name = line.substringBefore(':').trim().lowercase()
-                val value = line.substringAfter(':', "").trim()
-                when (name) {
-                    "content-length" -> length = value.toIntOrNull() ?: 0
-                    "authorization" -> authorization = value
-                    "origin" -> origin = value
-                    "accept" -> accept = value
-                }
-            }
-            val out = socket.getOutputStream()
-            fun reply(code: Int, body: String = "", type: String = "application/json") {
-                val bytes = body.toByteArray(Charsets.UTF_8)
-                val head = "HTTP/1.1 $code\r\nContent-Type: $type\r\n" +
-                    "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
-                out.write(head.toByteArray(Charsets.UTF_8))
-                out.write(bytes)
-                out.flush()
-            }
-            if (path != "/mcp" && path != "/pair") return reply(404, """{"error":"not found"}""")
-            // A browser page must never drive the editor: MCP clients send
-            // no Origin, pages always do.
-            if (origin != null) return reply(403, """{"error":"origin not allowed"}""")
-            if (path == "/pair") return pair(method, length, reader, ::reply)
-            if (!authorized(authorization)) return reply(401, """{"error":"unauthorized"}""")
-            if (method != "POST") return reply(405, """{"error":"POST only"}""")
-            if (length <= 0 || length > MAX_BODY) return reply(413, """{"error":"body size"}""")
-            val chars = CharArray(length)
-            var read = 0
-            while (read < length) {
-                val got = reader.read(chars, read, length - read)
-                if (got < 0) break
-                read += got
-            }
-            val message = String(chars, 0, read)
-            val request = try {
-                JSONObject(message)
-            } catch (_: Exception) {
-                null
-            }
-            val named = request?.optString("method")?.ifBlank { null }
-            // Streamable HTTP's choice: a client that accepts an event
-            // stream gets one for a request, so progress notifications
-            // reach it while a long tool runs; a client that does not
-            // gets the one JSON reply, as before. A notification is
-            // never streamed: it has no reply to close a stream with.
-            val wantsStream = accept?.contains("text/event-stream", ignoreCase = true) == true &&
+        client.soTimeout = TIMEOUT_MS
+        val input = client.getInputStream()
+        val out = client.getOutputStream()
+        fun reply(code: Int, body: String = "", type: String = "application/json") {
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            val head = "HTTP/1.1 $code\r\nContent-Type: $type\r\n" +
+                "Content-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+            out.write(head.toByteArray(Charsets.UTF_8))
+            out.write(bytes)
+            out.flush()
+        }
+        val head = try {
+            McpHttp.readHead(input)
+        } catch (error: McpHttp.HttpError) {
+            return reply(error.code, """{"error":"${error.message}"}""")
+        } ?: return
+        if (head.path != "/mcp" && head.path != "/pair") {
+            return reply(404, """{"error":"not found"}""")
+        }
+        // A browser page must never drive the editor: MCP clients send
+        // no Origin, pages always do.
+        if (head.header("origin") != null) return reply(403, """{"error":"origin not allowed"}""")
+        if (head.path == "/pair") return pair(head, input, ::reply)
+        if (!authorized(head.header("authorization"))) {
+            return reply(401, """{"error":"unauthorized"}""")
+        }
+        if (head.method != "POST") return reply(405, """{"error":"POST only"}""")
+        val message = try {
+            String(McpHttp.readBody(input, head, MAX_BODY), Charsets.UTF_8)
+        } catch (error: McpHttp.HttpError) {
+            return reply(error.code, """{"error":"${error.message}"}""")
+        }
+        val request = try {
+            JSONObject(message)
+        } catch (_: Exception) {
+            null
+        }
+        val named = request?.optString("method")?.ifBlank { null }
+        // Streamable HTTP's choice: a client that accepts an event
+        // stream gets one for a request, so progress notifications
+        // reach it while a long tool runs; a client that does not
+        // gets the one JSON reply, as before. A notification is
+        // never streamed: it has no reply to close a stream with.
+        val wantsStream =
+            head.header("accept")?.contains("text/event-stream", ignoreCase = true) == true &&
                 request != null && request.has("method") &&
                 request.has("id") && !request.isNull("id")
-            if (wantsStream) {
-                stream(message, out)
-            } else {
-                val answer = engine.mcpCall(message)
-                // A notification has no reply: 202, as Streamable HTTP has it.
-                if (answer.isBlank()) reply(202) else reply(200, answer)
-            }
-            _status.value = _status.value.copy(
-                requests = _status.value.requests + 1,
-                lastMethod = named ?: _status.value.lastMethod,
-            )
+        if (wantsStream) {
+            stream(message, out)
+        } else {
+            val answer = engine.mcpCall(message)
+            // A notification has no reply: 202, as Streamable HTTP has it.
+            if (answer.isBlank()) reply(202) else reply(200, answer)
+        }
+        _status.update {
+            it.copy(requests = it.requests + 1, lastMethod = named ?: it.lastMethod)
         }
     }
 
@@ -264,47 +301,44 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
      * Pairing by approval: an unpaired client asks, the user decides on
      * the phone, and only then does the client get its own credential.
      * The request waits up to [PAIR_TTL_MS]; one at a time, rate limited.
+     * The gate's state is cleared by whoever decides, stops or times
+     * out first, so a request can never be orphaned.
      */
     private suspend fun pair(
-        method: String,
-        length: Int,
-        reader: BufferedReader,
+        head: McpHttp.Head,
+        input: java.io.InputStream,
         reply: (Int, String, String) -> Unit,
     ) {
-        if (method != "POST") return reply(405, """{"error":"POST only"}""", "application/json")
-        if (length <= 0 || length > MAX_PAIR_BODY) {
-            return reply(413, """{"error":"body size"}""", "application/json")
-        }
-        val chars = CharArray(length)
-        var read = 0
-        while (read < length) {
-            val got = reader.read(chars, read, length - read)
-            if (got < 0) break
-            read += got
+        if (head.method != "POST") return reply(405, """{"error":"POST only"}""", "application/json")
+        val body = try {
+            McpHttp.readBody(input, head, MAX_PAIR_BODY)
+        } catch (error: McpHttp.HttpError) {
+            return reply(error.code, """{"error":"${error.message}"}""", "application/json")
         }
         val name = try {
-            JSONObject(String(chars, 0, read)).optString("client")
+            JSONObject(String(body, Charsets.UTF_8)).optString("client")
         } catch (_: Exception) {
             ""
         }.trim().take(40).ifBlank { context.getString(R.string.phoneAgent_unnamedAgent) }
         val now = System.currentTimeMillis()
-        if (_pendingPair.value != null || now - lastPairAt < PAIR_MIN_INTERVAL_MS) {
-            return reply(429, """{"error":"pairing busy, try again soon"}""", "application/json")
-        }
-        lastPairAt = now
-        val decision = CompletableDeferred<Boolean>()
-        pairDecision = decision
-        _pendingPair.value = PairRequest(mint().take(12), name, now + PAIR_TTL_MS)
+        val id = mint().take(12)
+        val decision = pairGate.tryBegin(id, name, now)
+            ?: return reply(429, """{"error":"pairing busy, try again soon"}""", "application/json")
         Log.i(TAG, "pairing requested by $name")
-        val approved = withTimeoutOrNull(PAIR_TTL_MS) { decision.await() } ?: false
-        _pendingPair.value = null
-        pairDecision = null
+        val approved = try {
+            withTimeoutOrNull(PAIR_TTL_MS) { decision.await() } ?: false
+        } finally {
+            pairGate.finish(id)
+        }
         if (!approved) {
             return reply(403, """{"error":"pairing denied or expired"}""", "application/json")
         }
         val credential = mint()
-        val record = StoredClient(mint().take(12), name, now, hash(credential))
-        saveClients(loadClients() + record)
+        val record = StoredPairedClient(mint().take(12), name, now, hash(credential))
+        val saved = synchronized(clientsLock) { saveClients(loadClientsLocked() + record) }
+        if (!saved) {
+            return reply(500, """{"error":"could not store the pairing"}""", "application/json")
+        }
         Log.i(TAG, "paired $name")
         reply(
             200,
@@ -317,42 +351,43 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
         )
     }
 
-    /** The user's decision on the pending pairing request, if any. */
-    fun decidePair(approve: Boolean) {
-        pairDecision?.complete(approve)
+    /**
+     * The user's decision on pairing request [id], if it is still the
+     * waiting one. A stale id (an old notification) decides nothing.
+     */
+    fun decidePair(id: String?, approve: Boolean) {
+        pairGate.decide(id, approve, System.currentTimeMillis())
     }
 
     /** Revokes one paired client; its credential stops working at once. */
     fun revokeClient(id: String) {
-        saveClients(loadClients().filterNot { it.id == id })
-    }
-
-    private data class StoredClient(
-        val id: String,
-        val name: String,
-        val createdAt: Long,
-        val hash: String,
-    ) {
-        fun toPublic() = PairedClient(id, name, createdAt)
-    }
-
-    private fun loadClients(): List<StoredClient> = try {
-        val raw = prefs.getString(KEY_CLIENTS, null) ?: return emptyList()
-        val array = JSONArray(raw)
-        (0 until array.length()).map {
-            val item = array.getJSONObject(it)
-            StoredClient(
-                item.getString("id"),
-                item.getString("name"),
-                item.optLong("createdAt"),
-                item.getString("hash"),
-            )
+        synchronized(clientsLock) {
+            saveClients(loadClientsLocked().filterNot { it.id == id })
         }
-    } catch (_: Exception) {
-        emptyList()
     }
 
-    private fun saveClients(clients: List<StoredClient>) {
+    private fun loadClients(): List<StoredPairedClient> =
+        synchronized(clientsLock) { loadClientsLocked() }
+
+    /**
+     * The stored clients. A corrupt store is backed up before anything
+     * overwrites it, and one bad entry never erases the others.
+     */
+    private fun loadClientsLocked(): List<StoredPairedClient> {
+        val raw = prefs.getString(KEY_CLIENTS, null) ?: return emptyList()
+        val clients = McpHttp.parsePairedClients(raw)
+        val stored = runCatching { JSONArray(raw).length() }.getOrNull()
+        if (stored == null || clients.size < stored) {
+            if (!prefs.contains(KEY_CLIENTS_BACKUP)) {
+                prefs.edit().putString(KEY_CLIENTS_BACKUP, raw).commit()
+            }
+            Log.w(TAG, "paired clients store had unreadable entries; backed up")
+        }
+        return clients
+    }
+
+    /** Persists the clients; false when the write did not land. */
+    private fun saveClients(clients: List<StoredPairedClient>): Boolean {
         val array = JSONArray()
         clients.forEach {
             array.put(
@@ -363,8 +398,9 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
                     .put("hash", it.hash),
             )
         }
-        prefs.edit().putString(KEY_CLIENTS, array.toString()).apply()
-        _pairedClients.value = clients.map { it.toPublic() }
+        val saved = prefs.edit().putString(KEY_CLIENTS, array.toString()).commit()
+        if (saved) _pairedClients.value = clients.map { it.toPublic() }
+        return saved
     }
 
     private fun hash(value: String): String =
@@ -373,7 +409,7 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
             .joinToString("") { "%02x".format(it) }
 
     private fun authorized(header: String?): Boolean {
-        val presented = header?.removePrefix("Bearer ")?.trim() ?: return false
+        val presented = McpHttp.bearerToken(header) ?: return false
         if (MessageDigest.isEqual(
                 presented.toByteArray(Charsets.UTF_8),
                 token().toByteArray(Charsets.UTF_8),
@@ -394,11 +430,14 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
     }
 
     private fun localAddress(): String? = try {
-        NetworkInterface.getNetworkInterfaces().toList()
+        val addresses = NetworkInterface.getNetworkInterfaces().toList()
             .filter { it.isUp && !it.isLoopback }
             .flatMap { it.inetAddresses.toList() }
             .filterIsInstance<Inet4Address>()
-            .firstOrNull { it.isSiteLocalAddress }
+            .filter { McpHttp.isUsableAddress(it.address) }
+        // The LAN first as before; Tailscale's CGNAT when that is all
+        // there is (or the only way in from outside).
+        (addresses.firstOrNull { it.isSiteLocalAddress } ?: addresses.firstOrNull())
             ?.hostAddress
     } catch (_: Exception) {
         null
@@ -410,10 +449,12 @@ class McpServer(private val context: Context, private val engine: EngineBridge) 
         private const val PREFS = "app.jambocut.agent"
         private const val KEY_TOKEN = "mcp_token"
         private const val KEY_CLIENTS = "paired_clients"
+        private const val KEY_CLIENTS_BACKUP = "paired_clients_backup"
         private const val MAX_PAIR_BODY = 4096
         const val PAIR_TTL_MS = 110_000L
         private const val PAIR_MIN_INTERVAL_MS = 10_000L
         private const val MAX_BODY = 16 * 1024 * 1024
+        private const val MAX_CONNECTIONS = 16
         private const val TIMEOUT_MS = 120_000
         private const val HEARTBEAT_MS = 15_000L
     }

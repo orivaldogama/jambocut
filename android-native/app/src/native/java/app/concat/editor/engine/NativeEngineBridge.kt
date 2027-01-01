@@ -27,8 +27,13 @@ import uniffi.concat_mobile.setKeepAwake
 class NativeEngineBridge(context: Context) : EngineBridge {
     override val isFake = false
 
+    // Replayed to a late collector: a job's terminal event must not be
+    // lost because the screen subscribed after it fired. Progress
+    // floods drop oldest; the terminal event is a job's last, and the
+    // replay window holds it past any one job's progress.
     private val _events = MutableSharedFlow<String>(
-        extraBufferCapacity = 256,
+        replay = 512,
+        extraBufferCapacity = 512,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     override val events: SharedFlow<String> = _events
@@ -46,9 +51,19 @@ class NativeEngineBridge(context: Context) : EngineBridge {
         // host's identifier), so an update over it keeps every project in
         // recents, the downloaded models and the settings.
         val home = File(context.filesDir, "app.concat.editor").apply { mkdirs() }
+        // Everywhere the app itself writes through the engine - files
+        // (settings, models, picked media), cache (exports, covers)
+        // and the projects folder on shared storage. An MCP agent over
+        // this same API is confined to the same roots.
+        val writeRoots = listOfNotNull(
+            context.filesDir,
+            context.cacheDir,
+            context.getExternalFilesDir(null),
+        ).map { it.apply { mkdirs() }.absolutePath }
         api = EditorApi(
             home.absolutePath,
             home.absolutePath,
+            writeRoots,
             object : ApiEvents {
                 // On whichever engine thread raised it; the flow takes it from any.
                 override fun event(json: String) {
@@ -84,36 +99,73 @@ class NativeEngineBridge(context: Context) : EngineBridge {
 }
 
 private class NativePreview(private val preview: Preview) : PreviewBridge {
+    @Volatile
+    private var failure: String? = null
+
     override fun attachSurface(surface: Surface, width: Int, height: Int, mode: String) {
         val window = ConcatNative.windowFromSurface(surface)
-        if (window == 0L) return
+        if (window == 0L) {
+            val why = "the surface gave no window to draw on"
+            failure = why
+            throw IllegalStateException(why)
+        }
         try {
+            // The engine consumes the window reference on failure as on
+            // success (releasing it, or queueing its release), so there
+            // is nothing to hand back here - and no silent black
+            // preview: the reason goes to the caller.
             val described = preview.attachSurface(window.toULong(), width.toUInt(), height.toUInt(), mode)
+            failure = null
             Log.i("concat-preview", "attached ${width}x$height: $described")
         } catch (error: Exception) {
+            failure = error.message ?: "the surface would not attach"
             Log.e("concat-preview", "the surface would not attach", error)
+            throw error
         }
     }
 
-    override fun detachSurface() = preview.detachSurface()
+    override fun detachSurface() {
+        try {
+            preview.detachSurface()
+        } catch (error: Exception) {
+            // surfaceDestroyed must return; the queued detach still
+            // releases the surface, and the reason stays readable.
+            failure = error.message ?: "the surface was not let go in time"
+            Log.e("concat-preview", "detach did not finish in time", error)
+        }
+    }
 
     override fun refresh() {
         try {
             preview.refresh()
         } catch (error: Exception) {
+            failure = error.message ?: "refresh failed"
             Log.e("concat-preview", "refresh failed", error)
+            throw error
         }
     }
 
-    override fun play() = preview.play()
-    override fun pause() = preview.pause()
-    override fun seek(seconds: Double) = preview.seek(seconds)
+    override fun play() = transport("play") { preview.play() }
+    override fun pause() = transport("pause") { preview.pause() }
+    override fun seek(seconds: Double) = transport("seek") { preview.seek(seconds) }
+
+    /** Transport never crashes the editor; its failure is logged and in [lastError]. */
+    private fun transport(what: String, work: () -> Unit) {
+        try {
+            work()
+        } catch (error: Exception) {
+            failure = error.message ?: "$what failed"
+            Log.e("concat-preview", "$what failed", error)
+        }
+    }
+
     override fun position(): Double = preview.position()
     override fun duration(): Double = preview.duration()
     override fun isPlaying(): Boolean = preview.isPlaying()
     override fun slower(): Boolean = preview.stats().fallbacks > 0uL
+    override fun lastError(): String? = failure ?: preview.stats().lastError.ifBlank { null }
     override fun release() {
-        preview.detachSurface()
+        detachSurface()
         preview.close()
     }
 }

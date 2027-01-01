@@ -4,8 +4,11 @@
     scripts/locales.py            # bring locales/en.json up to date with the
                                   # source, and drop lines no source asks for
     scripts/locales.py --check    # report what each locale lacks; exit 1 on
-                                  # anything out of step, and on a language
-                                  # the app and the READMEs do not both have
+                                  # anything out of step - a missing key
+                                  # included, unless it is one of the
+                                  # registered MISSING_OK exceptions - and
+                                  # on a language the app and the READMEs
+                                  # do not both have
     scripts/locales.py --check --same
                                   # also list each line still in English
     scripts/locales.py --check --strict
@@ -83,6 +86,106 @@ SAME_KEYS = {
 # A value made of nothing but places, numbers, units and acronyms is the
 # same in every language too: "{0} Hz", "LUT", "4K".
 UNITS = {"Hz", "kHz", "K", "dB", "px", "fps", "ms", "s", "x", "%"}
+
+# Keys a locale may still lack, by name: the phone-only JamboCut strings
+# (agent, AI chat, updates, appearance), written in English and pt-BR
+# and not yet translated into the other 25 languages. A missing key
+# that is not listed here fails --check, and so does a listed key a
+# locale has since gained: translate a key everywhere, then take it
+# off this list. The list only shrinks.
+MISSING_OK = {
+    "phoneVoiceover.permissionDenied",
+    "phoneVoiceover.nothingRecorded",
+    "phoneProjects.renameFailed",
+    "phoneProjects.deleteFailed",
+    "phoneProjects.createFailed",
+    "phoneJobs.timedOut",
+    "phoneEditor.closeFailed",
+    "phoneAgent.allow",
+    "phoneAgent.captionAndHashtags",
+    "phoneAgent.captionBelowVideoNote",
+    "phoneAgent.captionCopied",
+    "phoneAgent.copyCaption",
+    "phoneAgent.copyToken",
+    "phoneAgent.coverBackToStart",
+    "phoneAgent.coverCurrent",
+    "phoneAgent.coverFrameAt",
+    "phoneAgent.coverNote",
+    "phoneAgent.coverPhoto",
+    "phoneAgent.coverPicture",
+    "phoneAgent.coverStart",
+    "phoneAgent.coverUseCurrentFrame",
+    "phoneAgent.deny",
+    "phoneAgent.noLocalNetwork",
+    "phoneAgent.nothingPublishes",
+    "phoneAgent.notificationText",
+    "phoneAgent.notificationTitle",
+    "phoneAgent.pairChannel",
+    "phoneAgent.pairNotificationNote",
+    "phoneAgent.pairQuestion",
+    "phoneAgent.pairedAgents",
+    "phoneAgent.portError",
+    "phoneAgent.presetFacebook169",
+    "phoneAgent.presetFacebook169Note",
+    "phoneAgent.presetFacebookReels",
+    "phoneAgent.presetFacebookReelsNote",
+    "phoneAgent.presetFeed11",
+    "phoneAgent.presetFeed45",
+    "phoneAgent.presetReels",
+    "phoneAgent.presetReelsNote",
+    "phoneAgent.presetTiktok",
+    "phoneAgent.presetTiktokNote",
+    "phoneAgent.presetYoutube",
+    "phoneAgent.qrDescription",
+    "phoneAgent.remoteControl",
+    "phoneAgent.requestsServed",
+    "phoneAgent.requestsServedLast",
+    "phoneAgent.revoke",
+    "phoneAgent.revokeToken",
+    "phoneAgent.safeAreaGuides",
+    "phoneAgent.safeAreaGuidesNote",
+    "phoneAgent.shareLastVideo",
+    "phoneAgent.shareVideo",
+    "phoneAgent.socialPanelTitle",
+    "phoneAgent.socialTool",
+    "phoneAgent.tokenCopied",
+    "phoneAgent.turnOff",
+    "phoneAgent.unnamedAgent",
+    "phoneAi.clearChat",
+    "phoneAi.clearChatQuestion",
+    "phoneAi.hideChat",
+    "phoneAi.menu",
+    "phoneAi.modelCount",
+    "phoneAi.projectMemory",
+    "phoneAi.projectMemoryHint",
+    "phoneAi.soul",
+    "phoneAi.soulHint",
+    "phoneAi.soulSaved",
+    "phoneAi.toastDone",
+    "phoneAi.toastRunning",
+    "phoneCommon.save",
+    "phoneEditor.allTools",
+    "phoneProjects.format",
+    "phoneSettings.appearance",
+    "phoneSettings.themeDark",
+    "phoneSettings.themeLight",
+    "phoneSettings.themeSystem",
+    "phoneUpdate.allowInstallAndUpdate",
+    "phoneUpdate.checkFailed",
+    "phoneUpdate.checkForUpdate",
+    "phoneUpdate.checking",
+    "phoneUpdate.downloadFailed",
+    "phoneUpdate.downloadSize",
+    "phoneUpdate.downloadUpdate",
+    "phoneUpdate.downloading",
+    "phoneUpdate.heading",
+    "phoneUpdate.installPermissionNote",
+    "phoneUpdate.installUpdate",
+    "phoneUpdate.installedVersion",
+    "phoneUpdate.newVersion",
+    "phoneUpdate.noApkYet",
+    "phoneUpdate.upToDate",
+}
 ACRONYM = re.compile(r"^[A-Z0-9][A-Z0-9.:/+-]*$")
 
 
@@ -184,9 +287,11 @@ def parity() -> list[str]:
 
 def check(wanted: dict[str, str], list_same: bool = False, strict: bool = False) -> int:
     """Reports each locale's missing, stale and untranslated lines. Stale
-    fails; a line still in English is counted, listed with `list_same`, and
-    fails only with `strict` - there is a backlog of them, and it is to be
-    seen before it is to be enforced."""
+    fails, and so does a missing key that is not a registered MISSING_OK
+    exception (or an exception a locale no longer needs); a line still in
+    English is counted, listed with `list_same`, and fails only with
+    `strict` - there is a backlog of them, and it is to be seen before it
+    is to be enforced."""
     failed = 0
     untranslated = 0
     for path in sorted(LOCALES.glob("*.json")):
@@ -196,6 +301,11 @@ def check(wanted: dict[str, str], list_same: bool = False, strict: bool = False)
         strings = {k: v for k, v in data.items() if k != "_"}
         stale = sorted(set(strings) - set(wanted))
         missing = sorted(set(wanted) - set(strings))
+        unregistered = [key for key in missing if key not in MISSING_OK]
+        # pt-BR is complete today; an exception it does not need is
+        # only stale when no locale needs it, which the last locale
+        # checked cannot know - so exceptions are audited once, below.
+        excepted = [key for key in missing if key in MISSING_OK]
         same = sorted(key for key, value in strings.items()
                       if key in wanted and value == wanted[key]
                       and not same_is_fine(key, wanted[key]))
@@ -207,11 +317,23 @@ def check(wanted: dict[str, str], list_same: bool = False, strict: bool = False)
         for key in stale:
             print(f"    stale:   {key}")
             failed = 1
-        for key in missing:
+        for key in unregistered:
             print(f"    missing: {key}  ({wanted[key]!r})")
+            failed = 1
+        if excepted:
+            print(f"    ({len(excepted)} of the missing are registered MISSING_OK exceptions)")
         if list_same or strict:
             for key in same:
                 print(f"    english: {key}  ({wanted[key]!r})")
+    still_missing: set[str] = set()
+    for path in sorted(LOCALES.glob("*.json")):
+        if path.name == "en.json":
+            continue
+        strings = {k for k in read(path) if k != "_"}
+        still_missing |= set(wanted) - strings
+    for key in sorted(MISSING_OK - still_missing):
+        print(f"MISSING_OK lists {key}, which no locale lacks any more: take it off the list")
+        failed = 1
     if untranslated:
         print(f"warning: {untranslated} lines are the English word for word; "
               "--same lists them, --strict fails on them")

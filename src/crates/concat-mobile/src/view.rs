@@ -71,15 +71,22 @@ use concat_doc::model::{
 use serde_json::{Map, Value, json};
 
 /// The reply to a request that answered with `view`, the project's view
-/// in it made from `document`: the phone's `{"result": ...}`.
-pub(crate) fn reply(view: &EditorView, document: &Model) -> Value {
+/// in it made from `document`: the phone's `{"result": ...}`. `path` is
+/// the project folder the view is of, so a creating request's reply
+/// names what it made.
+///
+/// A part of the view that does not serialize panics rather than
+/// arriving as a silent `null` the app would read as an empty project;
+/// the caller catches it and answers with the failure.
+pub(crate) fn reply(view: &EditorView, document: &Model, path: &str) -> Value {
     let mut out = Map::new();
+    out.insert("path".into(), json!(path));
     out.insert("project".into(), project(document));
     out.insert("canUndo".into(), json!(view.can_undo));
     out.insert("canRedo".into(), json!(view.can_redo));
     out.insert(
         "settings".into(),
-        serde_json::to_value(&view.settings).unwrap_or_default(),
+        serde_json::to_value(&view.settings).expect("the view serializes"),
     );
     if let Some(created) = &view.created_id {
         out.insert("createdId".into(), json!(created));
@@ -128,7 +135,8 @@ fn timeline(document: &Model, id: SequenceId, sequence: &Sequence, showing: bool
     out.insert("name".into(), json!(sequence.name));
     out.insert(
         "video".into(),
-        serde_json::to_value(wire::VideoSettings::of(&sequence.frame)).unwrap_or_default(),
+        serde_json::to_value(wire::VideoSettings::of(&sequence.frame))
+            .expect("the view serializes"),
     );
     if showing {
         // The index walks the stack from the bottom, as the app lists it.
@@ -164,7 +172,7 @@ fn track(id: LaneId, lane: &Lane) -> Value {
             style: wire::TextStyle::of(&look.title),
             offset_y: look.offset_y,
         })
-        .unwrap_or_default();
+        .expect("the view serializes");
     }
     out
 }
@@ -236,7 +244,7 @@ fn clip(document: &Model, id: ItemId, item: &Item) -> Value {
         Content::Nest(nest) => (source_start, speed) = span(item, &nest.time),
         Content::Title(title) => put(
             "text",
-            serde_json::to_value(wire::TextStyle::of(title)).unwrap_or_default(),
+            serde_json::to_value(wire::TextStyle::of(title)).expect("the view serializes"),
         ),
         Content::Shape(_)
         | Content::Layer
@@ -256,11 +264,11 @@ fn clip(document: &Model, id: ItemId, item: &Item) -> Value {
     picture_chain.extend(chain(&item.effects, &share));
     put(
         "videoEffects",
-        serde_json::to_value(picture_chain).unwrap_or_default(),
+        serde_json::to_value(picture_chain).expect("the view serializes"),
     );
     put(
         "filters",
-        serde_json::to_value(chain(&item.filters, &share)).unwrap_or_default(),
+        serde_json::to_value(chain(&item.filters, &share)).expect("the view serializes"),
     );
 
     let picture = &item.picture;
@@ -306,7 +314,7 @@ fn clip(document: &Model, id: ItemId, item: &Item) -> Value {
                 right: crop.right,
                 bottom: crop.bottom,
             })
-            .unwrap_or_default(),
+            .expect("the view serializes"),
         );
     }
     let masks: Vec<wire::Mask> = item
@@ -315,11 +323,14 @@ fn clip(document: &Model, id: ItemId, item: &Item) -> Value {
         .filter_map(Entry::known)
         .filter_map(|held| mask(held, &share))
         .collect();
-    put("masks", serde_json::to_value(masks).unwrap_or_default());
+    put(
+        "masks",
+        serde_json::to_value(masks).expect("the view serializes"),
+    );
     if picture.motion != Motion::default() {
         put(
             "motion",
-            serde_json::to_value(motion(&picture.motion)).unwrap_or_default(),
+            serde_json::to_value(motion(&picture.motion)).expect("the view serializes"),
         );
     }
     Value::Object(out)
@@ -488,5 +499,5 @@ fn cover(document: &Model) -> Option<Value> {
         },
         Cover::Unknown(_) => return None,
     };
-    serde_json::to_value(cover).ok()
+    Some(serde_json::to_value(cover).expect("the view serializes"))
 }

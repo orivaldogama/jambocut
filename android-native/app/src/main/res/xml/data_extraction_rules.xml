@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- SPDX-FileCopyrightText: 2026 Orivaldo de Holanda Gama -->
+<!-- Android 12+ cloud backup and device transfer: the same credential
+     exclusions as backup_rules.xml, for both ways data can leave. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="app.jambocut.agent.xml" />
+        <exclude domain="sharedpref" path="jambocut-providers.xml" />
+        <exclude domain="sharedpref" path="jambocut-agent.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="app.jambocut.agent.xml" />
+        <exclude domain="sharedpref" path="jambocut-providers.xml" />
+        <exclude domain="sharedpref" path="jambocut-agent.xml" />
+    </device-transfer>
+</data-extraction-rules>

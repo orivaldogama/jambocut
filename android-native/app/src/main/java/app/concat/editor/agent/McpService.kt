@@ -38,8 +38,21 @@ class McpService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_PAIR_ALLOW -> concat.mcp.decidePair(true)
-            ACTION_PAIR_DENY -> concat.mcp.decidePair(false)
+            ACTION_PAIR_ALLOW, ACTION_PAIR_DENY -> {
+                // A pairing decision, by request id. An orphan
+                // notification (server stopped, request already gone)
+                // decides nothing and must never relight the server:
+                // only a running service stays foreground here.
+                concat.mcp.decidePair(
+                    intent.getStringExtra(EXTRA_PAIR_ID),
+                    intent.action == ACTION_PAIR_ALLOW,
+                )
+                if (!concat.mcp.running) {
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                return START_NOT_STICKY
+            }
         }
         channel()
         val notification = notification()
@@ -55,6 +68,8 @@ class McpService : Service() {
 
     override fun onDestroy() {
         watching?.cancel()
+        watching = null
+        getSystemService(NotificationManager::class.java).cancel(PAIR_NOTIFICATION_ID)
         concat.mcp.stop()
         super.onDestroy()
     }
@@ -96,8 +111,12 @@ class McpService : Service() {
                         PendingIntent.getService(
                             this@McpService,
                             code,
-                            Intent(this@McpService, McpService::class.java).setAction(name),
-                            PendingIntent.FLAG_IMMUTABLE,
+                            Intent(this@McpService, McpService::class.java)
+                                .setAction(name)
+                                .putExtra(EXTRA_PAIR_ID, pending.id),
+                            // The id must reach the intent even when a
+                            // previous request used the same code.
+                            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                         )
                     val open = PendingIntent.getActivity(
                         this@McpService,
@@ -153,6 +172,7 @@ class McpService : Service() {
         const val ACTION_STOP = "app.jambocut.agent.STOP_MCP"
         const val ACTION_PAIR_ALLOW = "app.jambocut.agent.PAIR_ALLOW"
         const val ACTION_PAIR_DENY = "app.jambocut.agent.PAIR_DENY"
+        const val EXTRA_PAIR_ID = "app.jambocut.agent.PAIR_ID"
         private const val CHANNEL = "jambocut-mcp"
         private const val PAIR_CHANNEL = "jambocut-pair"
         private const val NOTIFICATION_ID = 8765

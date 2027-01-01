@@ -45,25 +45,53 @@ class ConcatApi(val engine: EngineBridge) {
             Log.w(TAG, "${request.optString("method")} refused: $error")
             throw ApiException(error.optString("code", "failed"), error.optString("message", "the editor said no"))
         }
-        reply.opt("result") ?: JSONObject()
+        val result = reply.opt("result")
+        if (result == null || result === JSONObject.NULL) {
+            throw ApiException("failed", "${request.optString("method")} answered with no result")
+        }
+        result
     }
 
-    private suspend fun view(request: JSONObject) = ProjectView.from(request(request) as JSONObject)
+    /**
+     * A request whose reply is the editor view. A reply that is not one
+     * - null, a list, a view with no project - is the failure it is,
+     * named, never an empty project the screen would show as real.
+     */
+    private suspend fun view(request: JSONObject): ProjectView {
+        val method = request.optString("method")
+        val result = request(request)
+        val json = result as? JSONObject
+            ?: throw ApiException("failed", "$method answered ${result.javaClass.simpleName}, not a project view")
+        if (json.optJSONObject("project") == null || json.optJSONObject("settings") == null) {
+            throw ApiException("failed", "$method answered without a project: $json")
+        }
+        return ProjectView.from(json)
+    }
+
+    /** The folder a creating reply names, or the failure that it does not. */
+    private fun createdPath(method: String, result: Any): String {
+        val json = result as? JSONObject
+        val path = if (json == null || json.isNull("path")) "" else json.optString("path")
+        if (path.isBlank()) {
+            throw ApiException("failed", "$method made a project but did not name its folder")
+        }
+        return path
+    }
 
     suspend fun listProjects(): List<ProjectInfo> =
         (request(method("project.list")) as? JSONArray)?.objects()?.map(ProjectInfo::from) ?: emptyList()
 
     /** Makes a project folder named after [name] under [location], opens it and says where it is. */
     suspend fun createProject(location: String, name: String, width: Int, height: Int, fps: Int): String {
-        request(
+        val result = request(
             method("project.create")
                 .put("location", location)
                 .put("name", name)
                 .put("video", JSONObject().put("width", width).put("height", height).put("rateNum", fps).put("rateDen", 1)),
         )
-        // The reply is the editor view, which names no folder; recents put
-        // the new project first.
-        return listProjects().firstOrNull()?.path ?: throw ApiException("failed", "the new project is not in recents")
+        // The reply names the folder it made; recents could name another
+        // project created since, by the agent or a second tap.
+        return createdPath("project.create", result)
     }
 
     suspend fun open(path: String) = view(method("project.open").put("path", path))
@@ -76,12 +104,11 @@ class ConcatApi(val engine: EngineBridge) {
 
     /** A new project under [location] from [template], each slot filled by its file ([fills]: slot media id to path); where it is. */
     suspend fun useTemplate(template: String, location: String, name: String, fills: List<Pair<String, String>>): String {
-        request(
+        val result = request(
             method("template.instantiate").put("template", template).put("location", location).put("name", name)
                 .put("fills", JSONArray().apply { fills.forEach { (id, file) -> put(JSONObject().put("mediaId", id).put("file", file)) } }),
         )
-        // The reply is the new project's view, which names no folder; recents put it first.
-        return listProjects().firstOrNull()?.path ?: throw ApiException("failed", "the new project is not in recents")
+        return createdPath("template.instantiate", result)
     }
 
     /** `template.save`: an open project packed into a new template. */

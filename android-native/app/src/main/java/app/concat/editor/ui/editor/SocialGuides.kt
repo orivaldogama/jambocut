@@ -40,6 +40,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import app.concat.editor.agent.SocialPreset
 import app.concat.editor.agent.SocialPresets
+import app.concat.editor.ui.ProjectUiState
+import app.concat.editor.ui.exportBelongsTo
 import app.concat.editor.ui.components.AccentButton
 import app.concat.editor.ui.components.ChoiceChip
 import app.concat.editor.ui.components.GhostButton
@@ -85,6 +87,7 @@ fun SafeAreaGuides(preset: SocialPreset, modifier: Modifier = Modifier) {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SocialPanel(
+    projectPath: String,
     preset: SocialPreset,
     onPreset: (SocialPreset) -> Unit,
     guides: Boolean,
@@ -147,17 +150,23 @@ fun SocialPanel(
             // Settings: copy the caption, share the last export
             // through Android's sheet. Nothing publishes itself.
             val context = androidx.compose.ui.platform.LocalContext.current
+            val uiState = androidx.compose.runtime.remember { ProjectUiState(context) }
             val export by context.concat.exports.state
                 .collectAsStateWithLifecycle()
+            // The caption draft is the project's own, kept across
+            // panels, editors and launches.
             var caption by androidx.compose.runtime.remember {
-                androidx.compose.runtime.mutableStateOf("")
+                androidx.compose.runtime.mutableStateOf(uiState.captionDraft(projectPath))
             }
             var copied by androidx.compose.runtime.remember {
                 androidx.compose.runtime.mutableStateOf(false)
             }
             androidx.compose.material3.OutlinedTextField(
                 value = caption,
-                onValueChange = { caption = it },
+                onValueChange = {
+                    caption = it
+                    uiState.setCaptionDraft(projectPath, it)
+                },
                 label = {
                     Text(stringResource(R.string.phoneAgent_captionAndHashtags))
                 },
@@ -178,7 +187,9 @@ fun SocialPanel(
                         copied = true
                     },
                 )
-                val done = export as? app.concat.editor.export.ExportState.Done
+                // Only this project's own finished export can be shared from here.
+                val done = (export as? app.concat.editor.export.ExportState.Done)
+                    ?.takeIf { exportBelongsTo(uiState.exportOwnerPath, projectPath) }
                 AccentButton(
                     stringResource(R.string.phoneAgent_shareLastVideo),
                     {

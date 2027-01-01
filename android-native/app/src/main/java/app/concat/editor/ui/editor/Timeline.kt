@@ -58,6 +58,9 @@ import androidx.compose.ui.unit.sp
 import app.concat.editor.api.Clip
 import app.concat.editor.api.ClipKind
 import app.concat.editor.api.ProjectView
+import app.concat.editor.ui.coverButtonVisible
+import app.concat.editor.ui.cutButtonVisible
+import app.concat.editor.ui.plusButtonVisible
 import app.concat.editor.media.MediaCache
 import app.concat.editor.media.StripKey
 import app.concat.editor.ui.icons.ConcatIcons
@@ -351,7 +354,12 @@ fun Timeline(
                         }
 
                         if (outcome == Outcome.Tap) {
-                            val tapped = buttonAt(view, layout, down.position, ::xOf, this)
+                            val tapped = buttonAt(
+                                view, layout, down.position, ::xOf,
+                                selected = currentSelected,
+                                canvasWidth = size.width.toFloat(),
+                                density = this,
+                            )
                             when (tapped) {
                                 is TimelineButton.Add -> addMedia()
                                 is TimelineButton.Cut -> transition(tapped.nextClipId)
@@ -591,34 +599,51 @@ private sealed interface TimelineButton {
     data class Mute(val trackId: String, val mute: Boolean) : TimelineButton
 }
 
+/**
+ * The button under a tap, mirroring what [drawMainExtras] actually
+ * draws: a button that is not on screen — the cut button beside a
+ * selected clip, the "+" or cover scrolled off — never takes the tap.
+ */
 private fun buttonAt(
     view: ProjectView,
     layout: LaneLayout,
     at: Offset,
     x: (Double) -> Float,
+    selected: String?,
+    canvasWidth: Float,
     density: androidx.compose.ui.unit.Density,
 ): TimelineButton? = with(density) {
     val main = layout.main ?: return null
     val reach = 10.dp.toPx()
     val clips = view.clips.filter { it.trackId == main.trackId }.sortedBy { it.start }
-    // The transition buttons sit on the cuts, half over each clip.
+    // The transition buttons sit on the cuts, half over each clip,
+    // and are not drawn while either neighbour is selected.
     if (abs(at.y - main.centre) < CUT_BUTTON.toPx() / 2 + reach) {
         for (i in 0 until clips.size - 1) {
             val a = clips[i]
             val b = clips[i + 1]
             if (abs(a.end - b.start) > 1e-3) continue
-            if (abs(at.x - x(b.start)) < CUT_BUTTON.toPx() / 2 + reach / 2) return TimelineButton.Cut(b.id)
+            if (!cutButtonVisible(selected, a.id, b.id)) continue
+            val cx = x(b.start)
+            if (cx < -20 || cx > canvasWidth + 20) continue
+            if (abs(at.x - cx) < CUT_BUTTON.toPx() / 2 + reach / 2) return TimelineButton.Cut(b.id)
         }
     }
     if (at.y < main.top - reach || at.y > main.bottom + reach) return null
     val end = clips.maxOfOrNull { it.end } ?: 0.0
     val plusLeft = x(end) + 12.dp.toPx()
-    if (at.x in (plusLeft - reach)..(plusLeft + PLUS.toPx() + reach)) return TimelineButton.Add
+    if (plusButtonVisible(plusLeft, canvasWidth) &&
+        at.x in (plusLeft - reach)..(plusLeft + PLUS.toPx() + reach)
+    ) {
+        return TimelineButton.Add
+    }
     val coverRight = x(0.0) - 12.dp.toPx()
+    if (!coverButtonVisible(coverRight)) return null
     val coverLeft = coverRight - main.height
     if (at.x in coverLeft..coverRight) return TimelineButton.Cover
     val muteRight = coverLeft - 10.dp.toPx()
-    if (at.x in (muteRight - 40.dp.toPx())..muteRight) {
+    // The sound switch is drawn only while some of it is on screen.
+    if (muteRight > 0 && at.x in (muteRight - 40.dp.toPx())..muteRight) {
         val videos = clips.filter { it.kind == ClipKind.Video }
         if (videos.isNotEmpty()) return TimelineButton.Mute(main.trackId, mute = videos.any { !it.muted })
     }

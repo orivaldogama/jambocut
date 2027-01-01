@@ -11,22 +11,48 @@ plugins {
 val hasEngineBindings = file("src/main/java/uniffi").isDirectory
 
 // The version is the workspace's (src/Cargo.toml), as every other build of
-// Concat reads it. The version code continues the one the Slint app's
-// packager gave every release (1 << 24, then major, minor and patch a byte
-// each: 0.2.12 is 16777740), so this app installs over it as an update.
+// Concat reads it.
 val concatVersion: String = Regex("""(?m)^version\s*=\s*"([^"]+)"""")
     .find(rootProject.file("../src/Cargo.toml").readText())
     ?.groupValues?.get(1)
     ?: throw GradleException("no version in src/Cargo.toml")
-val concatVersionCode: Int = concatVersion.substringBefore('-').split('.').map { it.toInt() }
-    .let { (major, minor, patch) -> (1 shl 24) + (major shl 16) + (minor shl 8) + patch }
 
 // JamboCut fork builds between upstream releases: CI passes
 // -PjambocutBuild=<n> (the agent number of the release tag
-// v<version>-agent.<n>), so each fork APK's versionCode grows and Android
-// accepts it as an update over the previous one. Plain builds stay at the
-// upstream code. See docs/jambocut/OTA.md.
+// v<version>-agent.<n>). See docs/jambocut/OTA.md.
 val jambocutBuild: Int = (findProperty("jambocutBuild") as String?)?.toIntOrNull() ?: 0
+
+// The version code packs (major, minor, patch, agent) into fields of
+// 4/7/7/13 bits over a base above every code the old scheme made
+// (1 << 24 + major/minor/patch a byte each + agent, which collided
+// with the next minor at agent 256). It grows with the version first
+// and the agent number second, so any later release - a new upstream
+// version at agent 1, or agent 300 of this one - installs over any
+// earlier one. A field that outgrows its bits fails the build instead
+// of wrapping into its neighbour.
+val concatVersionCode: Int = run {
+    val parts = concatVersion.substringBefore('-').split('.').map { it.toInt() }
+    require(parts.size == 3) { "version $concatVersion is not major.minor.patch" }
+    val (major, minor, patch) = parts
+    require(major in 0 until 16 && minor in 0 until 128 && patch in 0 until 128) {
+        "version $concatVersion outgrows the versionCode fields (major < 16, minor/patch < 128)"
+    }
+    require(jambocutBuild in 0 until 8192) {
+        "jambocutBuild $jambocutBuild outgrows the versionCode agent field (< 8192)"
+    }
+    20_000_000 + (major shl 27) + (minor shl 20) + (patch shl 13) + jambocutBuild
+}
+
+// A fork release is signed with the fork's keystore, named by
+// -PjambocutKeystore=<path> or JAMBOCUT_KEYSTORE, passwords in
+// JAMBOCUT_KEYSTORE_PASSWORD / JAMBOCUT_KEY_PASSWORD (alias
+// JAMBOCUT_KEY_ALIAS) - never on the command line. The one exception
+// is a CI run that re-signs the APK afterwards with apksigner, which
+// says so with -PjambocutSignLater=true; without either, a fork
+// release build fails rather than shipping debug-signed.
+val jambocutKeystore: String? =
+    (findProperty("jambocutKeystore") as String?) ?: System.getenv("JAMBOCUT_KEYSTORE")
+val jambocutSignLater: Boolean = findProperty("jambocutSignLater") == "true"
 
 // The ABIs to package: the phones' arm64 unless told otherwise
 // (-Pabis=arm64-v8a,x86_64 for an emulator on an x86_64 runner).
@@ -44,7 +70,7 @@ android {
         applicationId = "app.jambocut.editor"
         minSdk = 26
         targetSdk = 35
-        versionCode = concatVersionCode + jambocutBuild
+        versionCode = concatVersionCode
         versionName = if (jambocutBuild > 0) "$concatVersion-agent.$jambocutBuild" else concatVersion
         ndk { abiFilters += abis }
         buildConfigField("boolean", "ENGINE_BINDINGS", hasEngineBindings.toString())
@@ -53,12 +79,32 @@ android {
         buildConfigField("boolean", "SMOKE", (findProperty("smoke") == "true").toString())
     }
 
+    signingConfigs {
+        if (jambocutKeystore != null) {
+            create("jambocut") {
+                storeFile = file(jambocutKeystore)
+                storePassword = System.getenv("JAMBOCUT_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("JAMBOCUT_KEY_ALIAS")
+                keyPassword = System.getenv("JAMBOCUT_KEY_PASSWORD")
+                    ?: System.getenv("JAMBOCUT_KEYSTORE_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
-            // Signed with the debug key here; a release's APK is signed over
-            // again with the repository's key in CI (mobile.yml).
-            signingConfig = signingConfigs.getByName("debug")
+            // R8 with the minimum keeps (proguard-rules.pro): the
+            // reflection-found native bridge, the JNI names, UniFFI/JNA.
+            isMinifyEnabled = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            // The fork's key when there is one; otherwise the debug key,
+            // which only a plain build or a declared sign-later CI run
+            // may ship (preReleaseBuild below refuses the rest).
+            signingConfig = signingConfigs.findByName("jambocut")
+                ?: signingConfigs.getByName("debug")
         }
     }
 
@@ -231,11 +277,34 @@ androidComponents {
 }
 
 // A release build without the engine would run on the in-memory stand-in,
-// which keeps nothing: refuse to make one.
+// which keeps nothing: refuse to make one. The bindings alone are not
+// the engine - each packaged ABI needs its libconcat_mobile.so, or the
+// app installs and then cannot load it. A fork release
+// (-PjambocutBuild=<n>) also needs the fork's keystore, or the declared
+// sign-later CI flow; debug-signed is not a release.
 tasks.matching { it.name == "preReleaseBuild" }.configureEach {
     doFirst {
         if (!hasEngineBindings) {
             throw GradleException("a release build needs the engine: run build-rust.sh first")
+        }
+        for (abi in abis) {
+            val library = file("src/main/jniLibs/$abi/libconcat_mobile.so")
+            if (!library.isFile || library.length() == 0L) {
+                throw GradleException(
+                    "a release build needs the engine library for $abi: " +
+                        "${library.path} is missing or empty; run build-rust.sh first"
+                )
+            }
+        }
+        if (jambocutBuild > 0 && jambocutKeystore == null && !jambocutSignLater) {
+            throw GradleException(
+                "a JamboCut release (-PjambocutBuild=$jambocutBuild) needs the fork keystore: " +
+                    "pass -PjambocutKeystore=<path> with JAMBOCUT_KEYSTORE_PASSWORD set, " +
+                    "or -PjambocutSignLater=true for a CI run that re-signs with apksigner"
+            )
+        }
+        if (jambocutKeystore != null && !file(jambocutKeystore).isFile) {
+            throw GradleException("the JamboCut keystore $jambocutKeystore is not a file")
         }
     }
 }

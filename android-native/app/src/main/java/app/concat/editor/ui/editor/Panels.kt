@@ -78,17 +78,23 @@ private val SPEEDS = listOf(0.25, 0.5, 1.0, 1.5, 2.0, 3.0, 5.0)
 
 /** Speed on a log rail from 0.1x to 10x, with the usual stops as chips. */
 @Composable
-fun SpeedPanel(clip: Clip, onApply: (Double) -> Unit, onClose: () -> Unit) {
-    // The rail is log2 of the speed, so 1x sits in the middle.
+fun SpeedPanel(clip: Clip, onApply: (Double) -> Unit, onClose: () -> Unit, syncKey: Int = 0) {
+    // The rail is log2 of the speed, so 1x sits in the middle. It
+    // follows the document (undo, agent, a failed edit) except under
+    // the finger dragging it.
     var rail by remember(clip.id) { mutableFloatStateOf(log2(clip.speed).toFloat()) }
+    var dragging by remember(clip.id) { mutableStateOf(false) }
+    LaunchedEffect(clip.speed, syncKey) {
+        if (!dragging) rail = log2(clip.speed).toFloat()
+    }
     ToolPanel(stringResource(R.string.common_speed), onClose = onClose, onConfirm = onClose) {
         ValueSlider(
             stringResource(R.string.common_speed),
             rail,
             log2(0.1).toFloat()..log2(10.0).toFloat(),
             { "%.2fx".format(2.0.pow(it.toDouble())) },
-            onChange = { rail = it },
-            onDone = { onApply(roundSpeed(2.0.pow(rail.toDouble()))) },
+            onChange = { dragging = true; rail = it },
+            onDone = { dragging = false; onApply(roundSpeed(2.0.pow(rail.toDouble()))) },
         )
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             for (speed in SPEEDS) {
@@ -111,10 +117,12 @@ private fun roundSpeed(value: Double) = (value * 100).toInt() / 100.0
 
 /** The clip's gain, 0 to 200%. */
 @Composable
-fun VolumePanel(clip: Clip, onApply: (Double) -> Unit, onMute: () -> Unit, onClose: () -> Unit) {
+fun VolumePanel(clip: Clip, onApply: (Double) -> Unit, onMute: () -> Unit, onClose: () -> Unit, syncKey: Int = 0) {
     var value by remember(clip.id) { mutableFloatStateOf(clip.volume.toFloat()) }
+    var dragging by remember(clip.id) { mutableStateOf(false) }
+    LaunchedEffect(clip.volume, syncKey) { if (!dragging) value = clip.volume.toFloat() }
     ToolPanel(stringResource(R.string.phoneCommon_volume), onClose = onClose, onConfirm = onClose) {
-        ValueSlider(stringResource(R.string.phoneCommon_volume), value, 0f..2f, { "${(it * 100).toInt()}%" }, onChange = { value = it }, onDone = { onApply(value.toDouble()) })
+        ValueSlider(stringResource(R.string.phoneCommon_volume), value, 0f..2f, { "${(it * 100).toInt()}%" }, onChange = { dragging = true; value = it }, onDone = { dragging = false; onApply(value.toDouble()) })
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.sm)) {
             for (preset in listOf(0.0, 0.5, 1.0, 1.5, 2.0)) {
                 ChoiceChip("${(preset * 100).toInt()}%", selected = abs(clip.volume - preset) < 1e-3, onClick = {
@@ -131,22 +139,31 @@ fun VolumePanel(clip: Clip, onApply: (Double) -> Unit, onMute: () -> Unit, onClo
 
 /** How see-through a picture or title is. */
 @Composable
-fun OpacityPanel(clip: Clip, onApply: (Double) -> Unit, onClose: () -> Unit) {
+fun OpacityPanel(clip: Clip, onApply: (Double) -> Unit, onClose: () -> Unit, syncKey: Int = 0) {
     var value by remember(clip.id) { mutableFloatStateOf(clip.opacity.toFloat()) }
+    var dragging by remember(clip.id) { mutableStateOf(false) }
+    LaunchedEffect(clip.opacity, syncKey) { if (!dragging) value = clip.opacity.toFloat() }
     ToolPanel(stringResource(R.string.common_opacity), onClose = onClose, onConfirm = onClose) {
-        ValueSlider(stringResource(R.string.common_opacity), value, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { value = it }, onDone = { onApply(value.toDouble()) })
+        ValueSlider(stringResource(R.string.common_opacity), value, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { dragging = true; value = it }, onDone = { dragging = false; onApply(value.toDouble()) })
     }
 }
 
 /** Sound ramps in and out. */
 @Composable
-fun FadePanel(clip: Clip, onApply: (Double, Double) -> Unit, onClose: () -> Unit) {
+fun FadePanel(clip: Clip, onApply: (Double, Double) -> Unit, onClose: () -> Unit, syncKey: Int = 0) {
     val most = (clip.duration / 2).coerceIn(0.1, 5.0).toFloat()
     var fadeIn by remember(clip.id) { mutableFloatStateOf(clip.fadeIn.toFloat().coerceAtMost(most)) }
     var fadeOut by remember(clip.id) { mutableFloatStateOf(clip.fadeOut.toFloat().coerceAtMost(most)) }
+    var dragging by remember(clip.id) { mutableStateOf(false) }
+    LaunchedEffect(clip.fadeIn, clip.fadeOut, syncKey) {
+        if (!dragging) {
+            fadeIn = clip.fadeIn.toFloat().coerceAtMost(most)
+            fadeOut = clip.fadeOut.toFloat().coerceAtMost(most)
+        }
+    }
     ToolPanel(stringResource(R.string.motion_fade), onClose = onClose, onConfirm = onClose) {
-        ValueSlider(stringResource(R.string.clipInspector_fadeIn), fadeIn, 0f..most, { "%.1fs".format(it) }, onChange = { fadeIn = it }, onDone = { onApply(fadeIn.toDouble(), fadeOut.toDouble()) })
-        ValueSlider(stringResource(R.string.clipInspector_fadeOut), fadeOut, 0f..most, { "%.1fs".format(it) }, onChange = { fadeOut = it }, onDone = { onApply(fadeIn.toDouble(), fadeOut.toDouble()) })
+        ValueSlider(stringResource(R.string.clipInspector_fadeIn), fadeIn, 0f..most, { "%.1fs".format(it) }, onChange = { dragging = true; fadeIn = it }, onDone = { dragging = false; onApply(fadeIn.toDouble(), fadeOut.toDouble()) })
+        ValueSlider(stringResource(R.string.clipInspector_fadeOut), fadeOut, 0f..most, { "%.1fs".format(it) }, onChange = { dragging = true; fadeOut = it }, onDone = { dragging = false; onApply(fadeIn.toDouble(), fadeOut.toDouble()) })
     }
 }
 
@@ -278,7 +295,7 @@ fun PackagePanel(
                         name = stringResource(R.string.phoneCommon_none),
                         tint = null,
                         selected = links.isEmpty(),
-                        enabled = clip != null && links.isNotEmpty(),
+                        enabled = !editorUi.busy && clip != null && links.isNotEmpty(),
                     ) {
                         clip?.let { c -> editor.removeLinks(c.id, links.map { it.first to it.second }) }
                     }
@@ -289,7 +306,7 @@ fun PackagePanel(
                     name = pkg.name,
                     tint = tileColour(pkg),
                     selected = pkg.id in applied,
-                    enabled = clip != null || shelf == Shelf.Transitions,
+                    enabled = !editorUi.busy && (clip != null || shelf == Shelf.Transitions),
                 ) { editor.applyPackage(pkg.kind, pkg.id, pkg.name) }
             }
         }
@@ -315,6 +332,14 @@ private fun LinkStrength(
     editor: EditorViewModel,
 ) {
     var value by remember(clip.id, field, index, link.id) { mutableFloatStateOf((link.params[knob.key] ?: knob.default).toFloat()) }
+    var dragging by remember(clip.id, field, index, link.id) { mutableStateOf(false) }
+    val editorUi by editor.ui.collectAsStateWithLifecycle()
+    // The document's value wins again once the finger lifts, and at
+    // once when a live edit fails: the slider never promises what
+    // the document does not hold.
+    LaunchedEffect(link.params[knob.key], editorUi.editFailures) {
+        if (!dragging) value = (link.params[knob.key] ?: knob.default).toFloat()
+    }
     val low = knob.min.toFloat()
     val high = knob.max.toFloat().coerceAtLeast(low + 1e-3f)
     Column(Modifier.padding(horizontal = Spacing.lg)) {
@@ -325,9 +350,11 @@ private fun LinkStrength(
             low..high,
             { if (knob.type == "int" || knob.step >= 1) "%.0f%s".format(it, knob.unit) else "%.2f%s".format(it, knob.unit) },
             onChange = {
+                dragging = true
                 value = it
                 editor.setLink(clip.id, field, index, link.withParam(knob.key, it.toDouble()))
             },
+            onDone = { dragging = false },
         )
     }
 }

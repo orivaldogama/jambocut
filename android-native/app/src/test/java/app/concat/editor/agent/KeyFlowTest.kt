@@ -4,6 +4,7 @@
 package app.concat.editor.agent
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -18,7 +19,7 @@ class KeyFlowTest {
     fun `pasting a key and validating reaches the model list`() {
         var state: KeyFlowState = KeyFlowState.NoKey
         state = KeyFlow.reduce(state, KeyFlowEvent.SubmitKey(blank = false))
-        assertEquals(KeyFlowState.Validating, state)
+        assertEquals(KeyFlowState.Validating(), state)
         state = KeyFlow.reduce(state, KeyFlowEvent.ValidationSucceeded(models))
         assertEquals(KeyFlowState.Valid(models), state)
     }
@@ -58,18 +59,18 @@ class KeyFlowTest {
 
     @Test
     fun `an invalid key keeps the provider's cause and can retry`() {
-        var state: KeyFlowState = KeyFlowState.Validating
+        var state: KeyFlowState = KeyFlowState.Validating()
         state = KeyFlow.reduce(state, KeyFlowEvent.ValidationFailed("OpenAI 401: bad key"))
         assertEquals(KeyFlowState.Invalid("OpenAI 401: bad key"), state)
         state = KeyFlow.reduce(state, KeyFlowEvent.SubmitKey(blank = false))
-        assertEquals(KeyFlowState.Validating, state)
+        assertEquals(KeyFlowState.Validating(), state)
     }
 
     @Test
     fun `cancelling validation returns to no key`() {
         assertEquals(
             KeyFlowState.NoKey,
-            KeyFlow.reduce(KeyFlowState.Validating, KeyFlowEvent.CancelValidation),
+            KeyFlow.reduce(KeyFlowState.Validating(), KeyFlowEvent.CancelValidation),
         )
     }
 
@@ -77,7 +78,7 @@ class KeyFlowTest {
     fun `a saved key can fetch models again to change the model`() {
         val saved = KeyFlowState.Saved("gpt-5-mini")
         assertEquals(
-            KeyFlowState.Validating,
+            KeyFlowState.Validating(resume = saved),
             KeyFlow.reduce(saved, KeyFlowEvent.FetchModels),
         )
     }
@@ -105,6 +106,30 @@ class KeyFlowTest {
         )
         val saved = KeyFlowState.Saved("gpt-5-mini")
         assertEquals(saved, KeyFlow.reduce(saved, KeyFlowEvent.ValidationFailed("late error")))
+    }
+
+    @Test
+    fun `cancelling a model fetch returns to the saved key not no key`() {
+        var state: KeyFlowState = KeyFlowState.Saved("gpt-5-mini")
+        state = KeyFlow.reduce(state, KeyFlowEvent.FetchModels)
+        assertTrue(state is KeyFlowState.Validating)
+        assertEquals(
+            KeyFlowState.Saved("gpt-5-mini"),
+            KeyFlow.reduce(state, KeyFlowEvent.CancelValidation),
+        )
+    }
+
+    @Test
+    fun `a valid key with no listed models still takes a manual model`() {
+        val valid = KeyFlow.reduce(
+            KeyFlowState.Validating(),
+            KeyFlowEvent.ValidationSucceeded(emptyList()),
+        )
+        assertEquals(KeyFlowState.Valid(emptyList()), valid)
+        assertEquals(
+            KeyFlowState.Saved("vendor/custom"),
+            KeyFlow.reduce(valid, KeyFlowEvent.ChooseManualModel("vendor/custom")),
+        )
     }
 
     @Test

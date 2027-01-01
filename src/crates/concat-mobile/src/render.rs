@@ -18,8 +18,9 @@
 // Off Android there is no Surface, so the drawing half is never reached.
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use concat_doc::model::Frame;
@@ -68,37 +69,98 @@ impl Doc {
     }
 }
 
-/// The render thread, as the engine holds it.
-pub struct Handle {
+/// How long `attach` waits for the render thread: making a GPU device
+/// on a slow phone takes seconds; longer than this is a stuck driver,
+/// and the surface callback must not wait on it for ever.
+const ATTACH_PATIENCE: Duration = Duration::from_secs(10);
+/// How long `detach` waits: `surfaceDestroyed` must return, and a
+/// detach still queued behind a stuck draw releases the window when
+/// the thread reaches it.
+const DETACH_PATIENCE: Duration = Duration::from_secs(5);
+/// Quick deaths in a row after which the thread is left dead, with the
+/// reason in `Stats::last_error`, rather than respawned for ever.
+const DEATHS: u32 = 3;
+
+/// What a respawned thread is handed again: the edit, whether it was
+/// playing, and where the playhead stood. The surface is not replayed -
+/// its window reference died with the old thread - so a respawn says so
+/// in `Stats::last_error` and the next attach draws again.
+#[derive(Default, Clone)]
+struct Replay {
+    edit: Option<(Arc<Vec<ExportClip>>, Frame)>,
+    playing: Option<(bool, f64)>,
+    seek: Option<f64>,
+}
+
+struct Inner {
     tx: Mutex<mpsc::Sender<Msg>>,
     stats: Arc<Mutex<Stats>>,
+    playback: Arc<Playback>,
+    replay: Mutex<Replay>,
+    dead: AtomicBool,
+}
+
+/// The render thread, as the engine holds it. A supervisor respawns it
+/// when it panics, replaying the edit; `attach`/`detach` wait with a
+/// timeout and say so when it runs out, instead of hanging the surface
+/// callback on a stuck driver.
+pub struct Handle {
+    inner: Arc<Inner>,
 }
 
 impl Handle {
     /// Starts the thread.
     pub fn start(playback: Arc<Playback>) -> Handle {
         let (tx, rx) = mpsc::channel();
-        let stats = Arc::new(Mutex::new(Stats::default()));
-        let shared = Arc::clone(&stats);
+        let inner = Arc::new(Inner {
+            tx: Mutex::new(tx),
+            stats: Arc::new(Mutex::new(Stats::default())),
+            playback,
+            replay: Mutex::new(Replay::default()),
+            dead: AtomicBool::new(false),
+        });
+        let weak = Arc::downgrade(&inner);
         std::thread::Builder::new()
             .name("spike-render".into())
-            .spawn(move || run(rx, playback, shared))
+            .spawn(move || supervise(weak, rx))
             .expect("could not start the render thread");
-        Handle {
-            tx: Mutex::new(tx),
-            stats,
-        }
+        Handle { inner }
     }
 
-    fn send(&self, msg: Msg) {
-        let _ = self
+    /// Hands `msg` to the thread; the message back when there is no
+    /// thread to take it (it died and has not respawned yet, or is
+    /// dead for good).
+    fn try_send(&self, msg: Msg) -> Option<Msg> {
+        let tx = self
+            .inner
             .tx
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .send(msg);
+            .clone();
+        tx.send(msg).err().map(|error| error.0)
+    }
+
+    fn send(&self, msg: Msg) {
+        if self.try_send(msg).is_some() && !self.inner.dead.load(Ordering::Relaxed) {
+            // Mid-respawn: the edit/seek that found no thread is in the
+            // replay the new thread is handed, so nothing is lost.
+            log::warn!("render: a message found the thread respawning; replay covers it");
+        }
+    }
+
+    fn note_error(&self, error: &str) {
+        let mut stats = self
+            .inner
+            .stats
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        stats.last_error = error.to_owned();
     }
 
     /// Draws on `window` from now on; see `Engine::attach_surface`.
+    /// The window reference is consumed either way: drawn on, released
+    /// on failure, or released by the detach queued behind a timed-out
+    /// attach.
     pub fn attach(
         &self,
         window: u64,
@@ -106,28 +168,90 @@ impl Handle {
         height: u32,
         mode: &str,
     ) -> Result<String, String> {
-        let (reply, answer) = mpsc::channel();
-        self.send(Msg::Attach {
-            window,
-            width,
-            height,
-            mode: mode.to_owned(),
-            reply,
-        });
-        answer
-            .recv()
-            .unwrap_or_else(|_| Err("the render thread is gone".to_owned()))
+        let deadline = Instant::now() + ATTACH_PATIENCE;
+        loop {
+            let (reply, answer) = mpsc::channel();
+            let msg = Msg::Attach {
+                window,
+                width,
+                height,
+                mode: mode.to_owned(),
+                reply,
+            };
+            if let Some(Msg::Attach { window, .. }) = self.try_send(msg) {
+                if self.inner.dead.load(Ordering::Relaxed) || Instant::now() >= deadline {
+                    target::release_window(window);
+                    let why = "the preview thread is gone; the surface was not attached";
+                    self.note_error(why);
+                    return Err(why.to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(25));
+                continue;
+            }
+            let wait = deadline.saturating_duration_since(Instant::now());
+            return match answer.recv_timeout(wait) {
+                Ok(answer) => answer,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    // The attach is still queued and will take the
+                    // window; queue its release behind it so the
+                    // reference is not held by a surface nobody shows.
+                    let (reply, _answer) = mpsc::channel();
+                    let _ = self.try_send(Msg::Detach { reply });
+                    let why = "the preview did not attach in time; the surface was let go";
+                    self.note_error(why);
+                    Err(why.to_owned())
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    // The thread died holding the message; its window
+                    // reference went with it.
+                    let why = "the preview thread failed while attaching";
+                    self.note_error(why);
+                    Err(why.to_owned())
+                }
+            };
+        }
     }
 
-    /// Stops drawing on the window, and returns once it has.
-    pub fn detach(&self) {
-        let (reply, answer) = mpsc::channel();
-        self.send(Msg::Detach { reply });
-        let _ = answer.recv();
+    /// Stops drawing on the window, and returns once it has - or, after
+    /// [`DETACH_PATIENCE`], with the reason it could not wait longer.
+    /// The queued detach still releases the window when reached.
+    pub fn detach(&self) -> Result<(), String> {
+        let deadline = Instant::now() + DETACH_PATIENCE;
+        loop {
+            let (reply, answer) = mpsc::channel();
+            if self.try_send(Msg::Detach { reply }).is_some() {
+                if self.inner.dead.load(Ordering::Relaxed) {
+                    return Ok(()); // Nothing draws; nothing to let go.
+                }
+                if Instant::now() >= deadline {
+                    let why = "the preview thread is gone; the surface was not let go in time";
+                    self.note_error(why);
+                    return Err(why.to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(25));
+                continue;
+            }
+            let wait = deadline.saturating_duration_since(Instant::now());
+            return match answer.recv_timeout(wait) {
+                Ok(()) => Ok(()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let why = "the preview did not let the surface go in time";
+                    self.note_error(why);
+                    Err(why.to_owned())
+                }
+                // The thread died: nothing draws on the window any more.
+                Err(mpsc::RecvTimeoutError::Disconnected) => Ok(()),
+            };
+        }
     }
 
     /// Shows the frame at `at`.
     pub fn seek(&self, at: f64) {
+        self.inner
+            .replay
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .seek = Some(at);
         self.send(Msg::Seek {
             at,
             sent: Instant::now(),
@@ -136,17 +260,28 @@ impl Handle {
 
     /// A new edit to draw.
     pub fn edit(&self, clips: Arc<Vec<ExportClip>>, frame: Frame) {
+        self.inner
+            .replay
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .edit = Some((Arc::clone(&clips), frame.clone()));
         self.send(Msg::Edit { clips, frame });
     }
 
     /// Playback started or stopped.
     pub fn playing(&self, on: bool, duration: f64) {
+        self.inner
+            .replay
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .playing = Some((on, duration));
         self.send(Msg::Playing { on, duration });
     }
 
     /// The numbers so far.
     pub fn stats(&self) -> Stats {
-        self.stats
+        self.inner
+            .stats
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
@@ -155,6 +290,91 @@ impl Handle {
     /// Starts the numbers again.
     pub fn reset_stats(&self) {
         self.send(Msg::ResetStats);
+    }
+}
+
+/// Whether a thread that lived `lived` and has died `deaths` times in
+/// quick succession is respawned once more.
+fn respawn(deaths: u32, lived: Duration) -> bool {
+    lived >= Duration::from_secs(5) || deaths < DEATHS
+}
+
+/// Runs the render thread, respawning it after a panic with the edit
+/// replayed, until the handle is dropped (the channel disconnects) or
+/// it keeps dying at once.
+fn supervise(inner: Weak<Inner>, mut rx: mpsc::Receiver<Msg>) {
+    let mut deaths = 0u32;
+    loop {
+        let Some(held) = inner.upgrade() else {
+            return;
+        };
+        let playback = Arc::clone(&held.playback);
+        let stats = Arc::clone(&held.stats);
+        drop(held);
+        let born = Instant::now();
+        let outcome =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(rx, playback, stats)));
+        match outcome {
+            // The channel disconnected: the handle is gone.
+            Ok(()) => return,
+            Err(_) => {
+                deaths = if born.elapsed() >= Duration::from_secs(5) {
+                    1
+                } else {
+                    deaths + 1
+                };
+                let Some(held) = inner.upgrade() else {
+                    return;
+                };
+                if !respawn(deaths, born.elapsed()) {
+                    held.dead.store(true, Ordering::Relaxed);
+                    let mut stats = held
+                        .stats
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    stats.last_error =
+                        "the preview thread kept failing and was stopped; reopen the project"
+                            .to_owned();
+                    log::error!("render: {}", stats.last_error);
+                    return;
+                }
+                {
+                    let mut stats = held
+                        .stats
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    stats.last_error =
+                        "the preview thread failed and was restarted; attach the surface again"
+                            .to_owned();
+                    log::error!("render: {}", stats.last_error);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                let (tx, next) = mpsc::channel();
+                rx = next;
+                // The edit as it stood, before anything new is queued.
+                let replay = held
+                    .replay
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                if let Some((clips, frame)) = replay.edit {
+                    let _ = tx.send(Msg::Edit { clips, frame });
+                }
+                if let Some((on, duration)) = replay.playing {
+                    let _ = tx.send(Msg::Playing { on, duration });
+                }
+                if let Some(at) = replay.seek {
+                    let _ = tx.send(Msg::Seek {
+                        at,
+                        sent: Instant::now(),
+                    });
+                }
+                *held
+                    .tx
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = tx;
+            }
+        }
     }
 }
 
@@ -220,7 +440,12 @@ fn run(rx: mpsc::Receiver<Msg>, playback: Arc<Playback>, stats: Arc<Mutex<Stats>
                     if let Some(old) = target.take() {
                         old.release_surface();
                     }
-                    let made = target::Target::attach(window, width, height, &mode);
+                    let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        target::Target::attach(window, width, height, &mode)
+                    }))
+                    .unwrap_or_else(|_| {
+                        Err("the preview failed while attaching the surface".to_owned())
+                    });
                     let answer = made
                         .as_ref()
                         .map(|made| made.describe())
@@ -433,6 +658,16 @@ mod target {
     /// background, another project - starts there rather than handing the
     /// preview to a driver that already failed it.
     static FLOOR: AtomicU8 = AtomicU8::new(0);
+
+    /// Lets go of a window reference nobody took: an attach that found
+    /// no thread to hand it to.
+    pub fn release_window(window: u64) {
+        if let Some(pointer) = NonNull::new(window as *mut ndk_sys::ANativeWindow) {
+            // SAFETY: the reference ANativeWindow_fromSurface acquired,
+            // owned by the caller until now.
+            drop(unsafe { NativeWindow::from_ptr(pointer) });
+        }
+    }
 
     /// Starts this process at `rung` or lower: the GPU guard's answer
     /// (see gpu_guard.rs), for a phone whose driver crashed a run.
@@ -1024,6 +1259,9 @@ mod target {
 
     pub enum Target {}
 
+    /// No window exists off Android; nothing to let go.
+    pub fn release_window(_window: u64) {}
+
     impl Target {
         pub fn attach(_: u64, _: u32, _: u32, _: &str) -> Result<Target, String> {
             Err("there is no Surface to draw on off Android".to_owned())
@@ -1056,6 +1294,40 @@ mod target {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dead_thread_answers_attach_and_detach_at_once() {
+        // No thread behind the channel, and marked dead: neither call
+        // may hang the surface callback waiting for a reply.
+        let (tx, rx) = mpsc::channel::<Msg>();
+        drop(rx);
+        let handle = Handle {
+            inner: Arc::new(Inner {
+                tx: Mutex::new(tx),
+                stats: Arc::new(Mutex::new(Stats::default())),
+                playback: Playback::start(Arc::new(crate::Clock {
+                    position_bits: std::sync::atomic::AtomicU64::new(0f64.to_bits()),
+                }))
+                .expect("playback starts"),
+                replay: Mutex::new(Replay::default()),
+                dead: AtomicBool::new(true),
+            }),
+        };
+        let started = Instant::now();
+        assert!(handle.attach(0, 100, 100, "cpu").is_err());
+        assert!(handle.detach().is_ok());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(!handle.stats().last_error.is_empty());
+    }
+
+    #[test]
+    fn respawn_gives_up_after_quick_deaths_only() {
+        assert!(respawn(1, Duration::from_millis(10)));
+        assert!(!respawn(DEATHS, Duration::from_millis(10)));
+        assert!(respawn(DEATHS, Duration::from_secs(60)));
+    }
+
     #[test]
     fn a_frame_fits_its_surface_without_growing() {
         assert_eq!(super::fit((1920, 1080), (1080, 2000)), (1080, 608));

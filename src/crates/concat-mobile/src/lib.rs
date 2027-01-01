@@ -284,15 +284,27 @@ impl Engine {
         height: u32,
         mode: String,
     ) -> Result<String, MobileError> {
-        let described = self.renderer.attach(window, width, height, &mode)?;
+        // The window reference is consumed either way; a panic here is
+        // the call's error, not the process's end.
+        let attached = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.renderer.attach(window, width, height, &mode)
+        }));
+        let described = match attached {
+            Ok(described) => described?,
+            Err(_) => {
+                return Err(MobileError::from(
+                    "the preview failed while attaching the surface".to_owned(),
+                ));
+            }
+        };
         self.renderer.seek(self.playback.position_now());
         Ok(described)
     }
 
     /// Lets the Surface go. Returns once nothing draws on it any more, as
-    /// `surfaceDestroyed` requires.
-    pub fn detach_surface(&self) {
-        self.renderer.detach();
+    /// `surfaceDestroyed` requires, or with why it could not wait.
+    pub fn detach_surface(&self) -> Result<(), MobileError> {
+        self.renderer.detach().map_err(MobileError::from)
     }
 
     /// What the render thread measured.

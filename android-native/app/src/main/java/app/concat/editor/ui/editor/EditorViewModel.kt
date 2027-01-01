@@ -27,6 +27,11 @@ import app.concat.editor.api.wasCancelled
 import app.concat.editor.concat
 import app.concat.editor.engine.PreviewBridge
 import app.concat.editor.export.ExportChoice
+import app.concat.editor.ui.BusyCounter
+import app.concat.editor.ui.InactivityWatchdog
+import app.concat.editor.ui.PendingCancel
+import app.concat.editor.ui.ProjectUiState
+import app.concat.editor.ui.errorCause
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -56,6 +61,12 @@ data class EditorUi(
     val previewSlower: Boolean = false,
     val busy: Boolean = false,
     val message: String? = null,
+    /** The project would not open: kept on screen, with a way to try again. */
+    val openError: String? = null,
+    /** Bumped when an edit fails, so live previews and sliders fall back to the document. */
+    val editFailures: Int = 0,
+    /** The editor is closing: it waits for the edits still landing. */
+    val closing: Boolean = false,
     /** The clip a reverse is being written for, and how far it is (0..1). */
     val reversing: Pair<String, Float>? = null,
     /** Each title's and shape's block as the engine painted it, for the transform box. */
@@ -87,6 +98,10 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     private val seeks = Channel<Double>(Channel.CONFLATED)
     @Volatile private var scrubbedAt = 0L
     private var closed = false
+    private var opening = false
+    private val busyCounter = BusyCounter()
+    /** Edits still landing; closing waits for every one of them. */
+    private val pendingEdits = mutableSetOf<Job>()
     /**
      * The app out of sight, from ON_STOP to ON_START: an edit that lands
      * then - one already on its way when the app went - is written as it
@@ -98,10 +113,17 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     private var saving: Job? = null
 
     init {
+        openProject()
+    }
+
+    /** Opens the project; a failure stays on screen with [retryOpen] beside it. */
+    private fun openProject() {
+        if (opening || _ui.value.view != null) return
+        opening = true
         viewModelScope.launch {
             try {
                 val view = api.open(path)
-                _ui.update { it.copy(view = view) }
+                _ui.update { it.copy(view = view, openError = null) }
                 val made = withContext(Dispatchers.IO) { api.engine.preview(path).also { it.refresh() } }
                 preview = made
                 pending?.let { (surface, width, height) -> made.attachSurface(surface, width, height, MODE) }
@@ -109,9 +131,19 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                 throw error
             } catch (error: Exception) {
                 Log.e(TAG, "could not open $path", error)
-                say(error.message ?: t(R.string.phoneEditor_wouldNotOpen))
+                _ui.update {
+                    it.copy(openError = errorCause(error, t(R.string.phoneEditor_wouldNotOpen)))
+                }
+            } finally {
+                opening = false
             }
         }
+    }
+
+    /** The empty editor's way back: open again, after whatever failed. */
+    fun retryOpen() = openProject()
+
+    init {
         // The painted blocks of the titles and shapes, again whenever the
         // project changes, so the transform box sits on what is drawn.
         viewModelScope.launch {
@@ -179,7 +211,14 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     fun surfaceChanged(surface: Surface, width: Int, height: Int) {
         pending = Triple(surface, width, height)
-        preview?.attachSurface(surface, width, height, MODE)
+        try {
+            preview?.attachSurface(surface, width, height, MODE)
+        } catch (error: Exception) {
+            // A failed attach must not crash the surface callback; the
+            // cause shows in the editor instead of a silent black preview.
+            Log.e(TAG, "preview attach failed", error)
+            say(errorCause(error, t(R.string.phoneEditor_wouldNotOpen)))
+        }
     }
 
     fun surfaceDestroyed() {
@@ -220,33 +259,58 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     // -- edits --
 
-    private fun change(label: String, body: suspend () -> ProjectView?) {
-        viewModelScope.launch {
-            edits.withLock {
-                _ui.update { it.copy(busy = true) }
-                try {
-                    val view = body()
-                    if (view != null) {
-                        withContext(Dispatchers.IO) { preview?.refresh() }
-                        _ui.update { ui ->
-                            ui.copy(
-                                view = view,
-                                selected = ui.selected?.takeIf { view.clip(it) != null },
-                                position = ui.position.coerceAtMost(view.duration),
-                            )
+    /**
+     * One edit, in turn with the others. [onResult] hears how it landed:
+     * panels confirm (close, clear, say "added") only once it has, and a
+     * failure reaches them with its cause instead of being swallowed.
+     */
+    private fun change(
+        label: String,
+        onResult: ((landed: Boolean, cause: String?) -> Unit)? = null,
+        body: suspend () -> ProjectView?,
+    ) {
+        if (_ui.value.closing || closed) {
+            onResult?.invoke(false, t(R.string.phoneEditor_closeFailed))
+            return
+        }
+        busyCounter.begin()
+        _ui.update { it.copy(busy = true) }
+        val job = viewModelScope.launch {
+            var landed = false
+            var cause: String? = null
+            try {
+                edits.withLock {
+                    try {
+                        val view = body()
+                        if (view != null) {
+                            withContext(Dispatchers.IO) { preview?.refresh() }
+                            _ui.update { ui ->
+                                ui.copy(
+                                    view = view,
+                                    selected = ui.selected?.takeIf { view.clip(it) != null },
+                                    position = ui.position.coerceAtMost(view.duration),
+                                )
+                            }
                         }
+                        landed = true
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Log.w(TAG, "$label failed", error)
+                        cause = errorCause(error, t(R.string.phoneEditor_didNotWork, label))
+                        _ui.update { it.copy(message = cause, editFailures = it.editFailures + 1) }
+                    } finally {
+                        saveSoon()
                     }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    Log.w(TAG, "$label failed", error)
-                    say(error.message ?: t(R.string.phoneEditor_didNotWork, label))
-                } finally {
-                    _ui.update { it.copy(busy = false) }
-                    saveSoon()
                 }
+            } finally {
+                busyCounter.end()
+                _ui.update { it.copy(busy = busyCounter.busy) }
+                onResult?.invoke(landed, cause)
             }
         }
+        pendingEdits += job
+        job.invokeOnCompletion { pendingEdits -= job }
     }
 
     private suspend fun apply(command: JSONObject) = api.apply(path, command)
@@ -256,7 +320,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      * aloud): run in turn with every other edit, its reply shown and the
      * preview refreshed, as [change] does.
      */
-    fun edit(label: String, body: suspend () -> ProjectView?) = change(label, body)
+    fun edit(
+        label: String,
+        onResult: ((landed: Boolean, cause: String?) -> Unit)? = null,
+        body: suspend () -> ProjectView?,
+    ) = change(label, onResult, body)
 
     /**
      * The agent edited through the tool catalogue, outside this
@@ -287,8 +355,13 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /** A sound file (read aloud, recorded) into the bin and onto the timeline at [at]. */
-    fun placeSound(file: String, at: Double, label: String) {
-        change(label) {
+    fun placeSound(
+        file: String,
+        at: Double,
+        label: String,
+        onResult: ((landed: Boolean, cause: String?) -> Unit)? = null,
+    ) {
+        change(label, onResult = onResult) {
             val after = api.import(path, file)
             val id = after.createdId ?: after.media.firstOrNull { it.path == file || File(it.path).name == File(file).name }?.id
                 ?: return@change after
@@ -303,8 +376,13 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      * the timeline, as a picked file lands: sound at the playhead,
      * picture after the last picture.
      */
-    fun placeFile(file: String, audio: Boolean, label: String) {
-        change(label) {
+    fun placeFile(
+        file: String,
+        audio: Boolean,
+        label: String,
+        onResult: ((landed: Boolean, cause: String?) -> Unit)? = null,
+    ) {
+        change(label, onResult = onResult) {
             val after = api.import(path, file)
             val id = after.createdId ?: after.media.firstOrNull { it.path == file || File(it.path).name == File(file).name }?.id
                 ?: return@change after
@@ -373,7 +451,16 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
                     } catch (error: CancellationException) {
                         throw error
                     } catch (error: Exception) {
+                        // The live preview falls back to the document and
+                        // the sliders to its values; the cause is shown.
                         Log.w(TAG, "live parameter failed", error)
+                        runCatching { withContext(Dispatchers.IO) { preview?.refresh() } }
+                        _ui.update {
+                            it.copy(
+                                message = errorCause(error, t(R.string.phoneJobs_didNotWork)),
+                                editFailures = it.editFailures + 1,
+                            )
+                        }
                     }
                 }
             }
@@ -385,6 +472,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
      * wins, so a drag sends only what the engine can keep up with.
      */
     fun setLink(clipId: String, field: String, index: Int, link: JSONObject) {
+        if (_ui.value.closing || closed) return
         val clip = _ui.value.view?.clip(clipId) ?: return
         // A transition's package and knobs are the clip itself, not a chain an edit replaces.
         if (clip.kind == ClipKind.Transition) return
@@ -470,6 +558,9 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     private val reverses = JobTracker("reverse", ::onReverse)
+    private val reverseWatchdog = InactivityWatchdog(JOB_SILENCE_MS)
+    private val reverseCancel = PendingCancel()
+    private var reverseWatch: Job? = null
 
     init {
         viewModelScope.launch { api.rawEvents.collect { reverses.offer(it) } }
@@ -484,42 +575,77 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         if (_ui.value.reversing != null) return say(t(R.string.phoneEditor_reverseRunning))
         _ui.update { it.copy(reversing = clip.id to 0f) }
         reverses.expect()
+        reverseCancel.reset()
+        reverseWatchdog.touch(SystemClock.uptimeMillis())
+        watchReverse()
         viewModelScope.launch {
             try {
                 reverses.start(api.clipsReverse(path, clip.id))
+                if (reverseCancel.onJobKnown()) cancelReverse()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 reverses.stop()
+                reverseWatch?.cancel()
+                reverseWatchdog.reset()
                 _ui.update { it.copy(reversing = null) }
-                say(error.message ?: t(R.string.phoneEditor_reverseNotStarted))
+                say(errorCause(error, t(R.string.phoneEditor_reverseNotStarted)))
+            }
+        }
+    }
+
+    /** A reverse that says nothing for a while is cancelled and said so, not spun on forever. */
+    private fun watchReverse() {
+        reverseWatch?.cancel()
+        reverseWatch = viewModelScope.launch {
+            while (true) {
+                delay(5_000)
+                if (_ui.value.reversing == null) break
+                if (reverseWatchdog.expired(SystemClock.uptimeMillis())) {
+                    val job = reverses.job
+                    reverses.stop()
+                    reverseWatchdog.reset()
+                    _ui.update { it.copy(reversing = null) }
+                    say(t(R.string.phoneJobs_timedOut))
+                    if (job != null) runCatching { api.reverseCancel(job) }
+                    break
+                }
             }
         }
     }
 
     fun cancelReverse() {
+        if (!reverseCancel.request(reverses.job != null)) return
         val job = reverses.job ?: return
         viewModelScope.launch {
             try {
                 api.reverseCancel(job)
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 Log.w(TAG, "reverse cancel failed", error)
+                say(errorCause(error, t(R.string.phoneJobs_didNotWork)))
             }
         }
     }
 
     private fun onReverse(event: JSONObject) {
+        reverseWatchdog.touch(SystemClock.uptimeMillis())
         when (event.optString("event")) {
             "reverse.progress" -> _ui.update { ui ->
                 ui.copy(reversing = ui.reversing?.copy(second = event.optDouble("fraction", 0.0).toFloat()))
             }
             "reverse.done" -> {
                 reverses.stop()
+                reverseWatch?.cancel()
+                reverseWatchdog.reset()
                 _ui.update { it.copy(reversing = null) }
                 change(t(R.string.common_reverse)) { api.clipsUseReversed(path, event) }
             }
             "reverse.failed" -> {
                 reverses.stop()
+                reverseWatch?.cancel()
+                reverseWatchdog.reset()
                 _ui.update { it.copy(reversing = null) }
                 if (!event.wasCancelled()) say(event.errorMessage(t(R.string.phoneJobs_didNotWork)))
             }
@@ -617,8 +743,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     /** The frame's shape: `project.setVideo`, the rate kept. */
-    fun setAspect(width: Int, height: Int) {
+    fun setAspect(width: Int, height: Int, formatId: String? = null) {
         val view = _ui.value.view ?: return
+        if (formatId != null) {
+            ProjectUiState(getApplication()).setFormatId(path, formatId)
+        }
         if (view.width == width && view.height == height) return
         change(t(R.string.phoneEditor_aspect)) { api.setVideo(path, width, height, view.rateNum, view.rateDen) }
     }
@@ -749,8 +878,8 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
 
     /** A picked SubRip file's subtitles as captions where it times them, one undo step (#918). */
     /** A SubRip file as captions, low on the frame at the middle size. */
-    fun importSubtitles(uri: Uri) {
-        change(t(R.string.captions_captions)) {
+    fun importSubtitles(uri: Uri, onResult: ((landed: Boolean, cause: String?) -> Unit)? = null) {
+        change(t(R.string.captions_captions), onResult = onResult) {
             val file = withContext(Dispatchers.IO) { copyIn(uri) }
             try {
                 api.captionsImport(path, file.absolutePath, "bottom", "medium")
@@ -785,8 +914,11 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
             } catch (error: Exception) {
                 Log.w(TAG, "save before export failed", error)
             }
+            // The export is the app's one export; remember whose it is,
+            // so another project's sheet never shows or shares it.
             exports.start(path, view.name.ifBlank { "Concat" }, view.width, view.height, choice)
-                .onFailure { say(it.message ?: t(R.string.phoneEditor_exportNotStarted)) }
+                .onSuccess { ProjectUiState(getApplication()).exportOwnerPath = path }
+                .onFailure { say(errorCause(it, t(R.string.phoneEditor_exportNotStarted))) }
         }
     }
 
@@ -843,23 +975,43 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         }
     }
 
-    /** Back: save, close the project, let the preview go, then [done]. */
+    /**
+     * Back: wait for every edit still landing, then save, close the
+     * project, let the preview go, then [done]. A failure is shown and
+     * the editor stays, so closing can be tried again instead of the
+     * project being abandoned half-written.
+     */
     fun close(done: () -> Unit) {
         if (closed) return done()
-        closed = true
-        val shown = preview
-        preview = null
+        if (_ui.value.closing) return
+        _ui.update { it.copy(closing = true) }
         viewModelScope.launch {
-            withContext(NonCancellable + Dispatchers.IO) {
-                try {
+            // Edits queued while waiting count too.
+            while (pendingEdits.isNotEmpty()) {
+                pendingEdits.toList().forEach { it.join() }
+            }
+            edits.withLock { }
+            val shown = preview
+            try {
+                withContext(NonCancellable + Dispatchers.IO) {
                     shown?.pause()
-                    shown?.release()
                     writeCard()
                     api.close(path, save = true)
-                } catch (error: Exception) {
-                    Log.w(TAG, "close failed", error)
                 }
+            } catch (error: Exception) {
+                Log.w(TAG, "close failed", error)
+                _ui.update {
+                    it.copy(
+                        closing = false,
+                        message = errorCause(error, t(R.string.phoneEditor_closeFailed)),
+                    )
+                }
+                return@launch
             }
+            closed = true
+            preview = null
+            withContext(NonCancellable + Dispatchers.IO) { shown?.release() }
+            _ui.update { it.copy(closing = false) }
             done()
         }
     }
@@ -895,9 +1047,21 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
     }
 
     override fun onCleared() {
+        // The session is gone for good: nothing of it keeps running,
+        // and an unclosed project is written and closed behind us.
+        saving?.cancel()
+        reverseWatch?.cancel()
         val shown = preview
         preview = null
-        if (shown != null) app.scope.launch(Dispatchers.IO) { shown.release() }
+        val wasClosed = closed
+        closed = true
+        app.scope.launch(Dispatchers.IO) {
+            shown?.release()
+            if (!wasClosed) {
+                runCatching { api.save(path) }
+                runCatching { api.close(path, save = true) }
+            }
+        }
     }
 
     fun dismissMessage() = _ui.update { it.copy(message = null) }
@@ -916,5 +1080,7 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         private const val COVER_SIDE = 160
         /** How long the edits pause before they are written, as on the desktop. */
         private const val SAVE_PAUSE_MS = 1500L
+        /** How long a job may say nothing before it is given up on. */
+        const val JOB_SILENCE_MS = 180_000L
     }
 }

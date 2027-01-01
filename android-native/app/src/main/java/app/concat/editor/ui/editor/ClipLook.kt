@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,12 +53,21 @@ private fun JSONObject?.number(name: String, default: Double): Double =
  * stops short of meeting its opposite, so something is always left.
  */
 @Composable
-fun CropPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
+fun CropPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit, syncKey: Int = 0) {
     val crop = clip.crop
     var left by remember(clip.id) { mutableFloatStateOf(crop.number("left", 0.0).toFloat()) }
     var top by remember(clip.id) { mutableFloatStateOf(crop.number("top", 0.0).toFloat()) }
     var right by remember(clip.id) { mutableFloatStateOf(crop.number("right", 0.0).toFloat()) }
     var bottom by remember(clip.id) { mutableFloatStateOf(crop.number("bottom", 0.0).toFloat()) }
+    var dragging by remember(clip.id) { mutableStateOf(false) }
+    LaunchedEffect(crop?.toString(), syncKey) {
+        if (!dragging) {
+            left = crop.number("left", 0.0).toFloat()
+            top = crop.number("top", 0.0).toFloat()
+            right = crop.number("right", 0.0).toFloat()
+            bottom = crop.number("bottom", 0.0).toFloat()
+        }
+    }
     fun send() {
         val none = left <= 0f && top <= 0f && right <= 0f && bottom <= 0f
         onApply(
@@ -83,10 +93,10 @@ fun CropPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
             })
         },
     ) {
-        ValueSlider(stringResource(R.string.common_left), left, room(right), ::percent, onChange = { left = it }, onDone = ::send)
-        ValueSlider(stringResource(R.string.common_right), right, room(left), ::percent, onChange = { right = it }, onDone = ::send)
-        ValueSlider(stringResource(R.string.common_top), top, room(bottom), ::percent, onChange = { top = it }, onDone = ::send)
-        ValueSlider(stringResource(R.string.common_bottom), bottom, room(top), ::percent, onChange = { bottom = it }, onDone = ::send)
+        ValueSlider(stringResource(R.string.common_left), left, room(right), ::percent, onChange = { dragging = true; left = it }, onDone = { dragging = false; send() })
+        ValueSlider(stringResource(R.string.common_right), right, room(left), ::percent, onChange = { dragging = true; right = it }, onDone = { dragging = false; send() })
+        ValueSlider(stringResource(R.string.common_top), top, room(bottom), ::percent, onChange = { dragging = true; top = it }, onDone = { dragging = false; send() })
+        ValueSlider(stringResource(R.string.common_bottom), bottom, room(top), ::percent, onChange = { dragging = true; bottom = it }, onDone = { dragging = false; send() })
     }
 }
 
@@ -112,11 +122,19 @@ private fun shapeLabel(shape: String?): String = when (shape) {
  * were, so a mask moved elsewhere (on the desktop) stays where it is.
  */
 @Composable
-fun MaskPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
+fun MaskPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit, syncKey: Int = 0) {
     val first = clip.masks.firstOrNull()
     var shape by remember(clip.id) { mutableStateOf(first?.optJSONObject("source")?.optString("shape")?.ifEmpty { null }) }
     var feather by remember(clip.id) { mutableFloatStateOf(first.number("feather", 0.0).toFloat()) }
     var invert by remember(clip.id) { mutableStateOf(first?.optBoolean("invert") ?: false) }
+    var dragging by remember(clip.id) { mutableStateOf(false) }
+    LaunchedEffect(first?.toString(), syncKey) {
+        if (!dragging) {
+            shape = first?.optJSONObject("source")?.optString("shape")?.ifEmpty { null }
+            feather = first.number("feather", 0.0).toFloat()
+            invert = first?.optBoolean("invert") ?: false
+        }
+    }
     fun send() {
         val rest = clip.masks.drop(1)
         val masks = org.json.JSONArray()
@@ -139,7 +157,7 @@ fun MaskPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
             send()
         }
         if (shape != null) {
-            ValueSlider(stringResource(R.string.clipInspector_feather), feather, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { feather = it }, onDone = ::send)
+            ValueSlider(stringResource(R.string.clipInspector_feather), feather, 0f..1f, { "${(it * 100).toInt()}%" }, onChange = { dragging = true; feather = it }, onDone = { dragging = false; send() })
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.xs)) {
                 ChoiceChip(stringResource(R.string.phoneClipLook_keepInside), !invert, onClick = { invert = false; send() })
                 ChoiceChip(stringResource(R.string.phoneClipLook_keepOutside), invert, onClick = { invert = true; send() })
@@ -192,7 +210,7 @@ private fun moveLabel(kind: String?): String = when (kind) {
  * animation off.
  */
 @Composable
-fun AnimationPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit) {
+fun AnimationPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Unit, syncKey: Int = 0) {
     var phase by remember(clip.id) { mutableStateOf(Phase.Enter) }
     // Per phase: the move's name (null for none) and its seconds.
     val motion = clip.motion
@@ -204,6 +222,19 @@ fun AnimationPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Uni
     }
     var shown by remember(clip.id) { mutableStateOf(kinds[Phase.Enter]) }
     var length by remember(clip.id) { mutableFloatStateOf(seconds.getValue(Phase.Enter)) }
+    var dragging by remember(clip.id) { mutableStateOf(false) }
+    // The document wins again when it changes elsewhere or an edit fails.
+    LaunchedEffect(motion?.toString(), syncKey) {
+        if (!dragging) {
+            for (each in Phase.entries) {
+                kinds[each] = motion?.optJSONObject(each.field)?.optString("kind")?.ifEmpty { null }
+                seconds[each] = (motion?.optJSONObject(each.field))
+                    .number("seconds", if (each == Phase.Loop) 1.0 else 0.5).toFloat()
+            }
+            shown = kinds[phase]
+            length = seconds.getValue(phase)
+        }
+    }
     fun send() {
         kinds[phase] = shown
         seconds[phase] = length
@@ -239,8 +270,8 @@ fun AnimationPanel(clip: Clip, onApply: (JSONObject) -> Unit, onClose: () -> Uni
                 length.coerceAtMost(most),
                 0.1f..most,
                 { "%.1fs".format(it) },
-                onChange = { length = it },
-                onDone = ::send,
+                onChange = { dragging = true; length = it },
+                onDone = { dragging = false; send() },
             )
         }
     }

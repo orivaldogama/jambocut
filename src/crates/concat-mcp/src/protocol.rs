@@ -15,13 +15,17 @@
 //! kept per connection either way - the protocol version of a legacy
 //! client is only remembered to answer `initialize` - so the two can mix.
 //!
-//! Requests run one at a time, in order, on the caller's thread; a reader
-//! thread takes lines in meanwhile, so `ping` is answered and
-//! `notifications/cancelled` is heard while a long call - `export_wait` -
-//! is in progress. A cancelled call sends nothing more, as the protocol
-//! requires.
+//! Tool calls run one at a time, in order, on the caller's thread; a
+//! reader thread takes lines in meanwhile, so `ping`, `tools/list`,
+//! `initialize` and `server/discover` - none of which needs the backend -
+//! are answered and `notifications/cancelled` is heard while a long call
+//! - `export_wait` - is in progress. A cancelled call sends nothing more,
+//! as the protocol requires. A call already inside the backend cannot
+//! always be interrupted (an edit applies or it does not); cancellation
+//! stops it before it starts, stops `export_wait` between polls, and
+//! suppresses its reply either way.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -93,12 +97,36 @@ impl Output {
     }
 }
 
-/// Which requests were cancelled: the one running, by its flag, and ones
-/// not yet begun, by id.
+/// Which requests were cancelled: the ones running, by id and flag - a
+/// transport may carry several at once, as Streamable HTTP POSTs do -
+/// and ones not yet begun, by id.
 #[derive(Default)]
 struct Cancels {
-    running: Option<(String, Arc<AtomicBool>)>,
+    running: HashMap<String, Arc<AtomicBool>>,
     early: HashSet<String>,
+}
+
+/// The state one client session keeps between messages: which of its
+/// requests were cancelled. A transport that carries each message on its
+/// own (Streamable HTTP's POST) holds one of these for the session and
+/// hands every message to it, so a `notifications/cancelled` POST reaches
+/// the call another POST is still running. Cloning shares the state.
+#[derive(Clone, Default)]
+pub struct Session {
+    cancels: Arc<Mutex<Cancels>>,
+}
+
+/// The tool catalogue, made once per process: generating its schemas on
+/// every message made even `ping` pay for them. A panic while making it
+/// is that message's internal error, not the process's end, and the next
+/// message tries again.
+fn toolbox() -> Option<Arc<Toolbox>> {
+    static TOOLBOX: std::sync::OnceLock<Arc<Toolbox>> = std::sync::OnceLock::new();
+    if let Some(toolbox) = TOOLBOX.get() {
+        return Some(Arc::clone(toolbox));
+    }
+    let made = std::panic::catch_unwind(Toolbox::new).ok()?;
+    Some(Arc::clone(TOOLBOX.get_or_init(|| Arc::new(made))))
 }
 
 /// A request handed from the reader to the worker.
@@ -114,32 +142,44 @@ struct Incoming {
 pub fn serve(
     input: impl BufRead + Send + 'static,
     output: impl Write + Send + 'static,
-    mut backend: Box<dyn Backend>,
+    backend: Box<dyn Backend>,
 ) {
-    let output = Output(Arc::new(Mutex::new(Box::new(output))));
-    let cancels: Arc<Mutex<Cancels>> = Arc::default();
-    let (requests, queue) = mpsc::channel::<Incoming>();
-    let reader = {
-        let output = output.clone();
-        let cancels = Arc::clone(&cancels);
-        std::thread::Builder::new()
-            .name("concat mcp read".to_owned())
-            .spawn(move || read(input, &output, &cancels, &requests))
-    };
-    if reader.is_err() {
-        eprintln!("concat mcp: could not start the reader");
-        return;
+    Session::default().serve(input, output, backend);
+}
+
+impl Session {
+    /// [`serve`], with this session's cancellation state: a cancellation
+    /// that arrives on another transport of the same session - a second
+    /// POST - is heard here too.
+    pub fn serve(
+        &self,
+        input: impl BufRead + Send + 'static,
+        output: impl Write + Send + 'static,
+        mut backend: Box<dyn Backend>,
+    ) {
+        let output = Output(Arc::new(Mutex::new(Box::new(output))));
+        let cancels = Arc::clone(&self.cancels);
+        let (requests, queue) = mpsc::channel::<Incoming>();
+        let reader = {
+            let output = output.clone();
+            let cancels = Arc::clone(&cancels);
+            std::thread::Builder::new()
+                .name("concat mcp read".to_owned())
+                .spawn(move || read(input, &output, &cancels, &requests))
+        };
+        if reader.is_err() {
+            eprintln!("concat mcp: could not start the reader");
+            return;
+        }
+        let mut server = Server {
+            output: output.clone(),
+            cancels,
+        };
+        for incoming in queue {
+            server.handle(incoming, backend.as_mut());
+        }
+        backend.finish();
     }
-    let toolbox = Toolbox::new();
-    let mut server = Server {
-        toolbox,
-        output: output.clone(),
-        cancels,
-    };
-    for incoming in queue {
-        server.handle(incoming, backend.as_mut());
-    }
-    backend.finish();
 }
 
 /// One message answered on its own, for a transport that carries a
@@ -149,8 +189,12 @@ pub fn serve(
 /// this transport answers once, at the end. A transport that can carry
 /// them - Streamable HTTP's `text/event-stream` answer - wants
 /// [`handle_one_streaming`] instead.
+///
+/// The message is one JSON object, however it is indented: a POST body
+/// is not newline-delimited, so it is parsed whole and only then handed
+/// to the line reader. A body that is not JSON is one parse error.
 pub fn handle_one(message: &str, backend: Box<dyn Backend>) -> Option<String> {
-    handle_one_streaming(message, backend, |_| {})
+    Session::default().handle_one(message, backend)
 }
 
 /// [`handle_one`], with every message the server writes handed to
@@ -163,48 +207,96 @@ pub fn handle_one_streaming(
     backend: Box<dyn Backend>,
     on_message: impl Fn(&str) + Send + Sync + 'static,
 ) -> Option<String> {
-    /// The output stream cut back into messages: `serve` writes one
-    /// JSON object a line, so a line is a message.
-    struct Sink<F> {
-        on_message: F,
-        pending: Vec<u8>,
-        last: Arc<Mutex<Option<String>>>,
+    Session::default().handle_one_streaming(message, backend, on_message)
+}
+
+impl Session {
+    /// [`handle_one`] on this session, so its cancellation state is
+    /// shared with the session's other messages.
+    pub fn handle_one(&self, message: &str, backend: Box<dyn Backend>) -> Option<String> {
+        self.handle_one_streaming(message, backend, |_| {})
     }
-    impl<F: Fn(&str)> Write for Sink<F> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.pending.extend_from_slice(bytes);
-            while let Some(at) = self.pending.iter().position(|&byte| byte == b'\n') {
-                let line: Vec<u8> = self.pending.drain(..=at).collect();
-                let Ok(text) = String::from_utf8(line) else {
-                    continue;
-                };
-                let text = text.trim_end();
-                if text.is_empty() {
-                    continue;
+
+    /// [`handle_one_streaming`] on this session.
+    pub fn handle_one_streaming(
+        &self,
+        message: &str,
+        backend: Box<dyn Backend>,
+        on_message: impl Fn(&str) + Send + Sync + 'static,
+    ) -> Option<String> {
+        /// The output stream cut back into messages: `serve` writes one
+        /// JSON object a line, so a line is a message.
+        struct Sink<F> {
+            on_message: F,
+            pending: Vec<u8>,
+            last: Arc<Mutex<Option<String>>>,
+        }
+        impl<F: Fn(&str)> Write for Sink<F> {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.pending.extend_from_slice(bytes);
+                while let Some(at) = self.pending.iter().position(|&byte| byte == b'\n') {
+                    let line: Vec<u8> = self.pending.drain(..=at).collect();
+                    let Ok(text) = String::from_utf8(line) else {
+                        continue;
+                    };
+                    let text = text.trim_end();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    // The reply is the message carrying an id; a
+                    // progress notification on the way is not it, and a
+                    // cancelled call's last progress is not a reply.
+                    if serde_json::from_str::<Value>(text)
+                        .is_ok_and(|message| message.get("id").is_some())
+                        && let Ok(mut last) = self.last.lock()
+                    {
+                        *last = Some(text.to_owned());
+                    }
+                    (self.on_message)(text);
                 }
-                if let Ok(mut last) = self.last.lock() {
-                    *last = Some(text.to_owned());
-                }
-                (self.on_message)(text);
+                Ok(bytes.len())
             }
-            Ok(bytes.len())
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
         }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
+        let message = message
+            .trim()
+            .strip_prefix('\u{feff}')
+            .unwrap_or(message.trim());
+        if message.is_empty() {
+            return None;
         }
+        // One object, whole: pretty-printed or not. Anything else - not
+        // JSON, or trailing matter after the object - is one parse
+        // error, answered here rather than line by line.
+        let compact = match serde_json::from_str::<Value>(message) {
+            Ok(value) => value.to_string(),
+            Err(error) => {
+                let reply = failure(
+                    Value::Null,
+                    code::PARSE,
+                    &format!("not JSON: {error}"),
+                    None,
+                )
+                .to_string();
+                on_message(&reply);
+                return Some(reply);
+            }
+        };
+        let last = Arc::new(Mutex::new(None));
+        let input = std::io::Cursor::new(format!("{compact}\n").into_bytes());
+        self.serve(
+            std::io::BufReader::new(input),
+            Sink {
+                on_message,
+                pending: Vec::new(),
+                last: Arc::clone(&last),
+            },
+            backend,
+        );
+        last.lock().ok()?.clone()
     }
-    let last = Arc::new(Mutex::new(None));
-    let input = std::io::Cursor::new(format!("{message}\n").into_bytes());
-    serve(
-        std::io::BufReader::new(input),
-        Sink {
-            on_message,
-            pending: Vec::new(),
-            last: Arc::clone(&last),
-        },
-        backend,
-    );
-    last.lock().ok()?.clone()
 }
 
 /// Reads lines until the input ends: answers what needs no backend at
@@ -297,8 +389,10 @@ fn read(
                     None,
                 ));
             }
-            (Some(method), Some(id)) if method == "ping" => {
-                output.send(&success(&id, json!({}), &params));
+            // What needs no backend is answered here, in the reader, so
+            // it never waits behind a long tool call on the worker.
+            (Some(method), Some(id)) if stateless(&method) => {
+                output.send(&answer_stateless(&id, &method, &params));
             }
             (Some(method), Some(id)) => {
                 if requests.send(Incoming { id, method, params }).is_err() {
@@ -371,9 +465,9 @@ fn notification(method: &str, params: &Value, cancels: &Mutex<Cancels>) {
     let Ok(mut cancels) = cancels.lock() else {
         return;
     };
-    match &cancels.running {
-        Some((running, flag)) if *running == key => flag.store(true, Ordering::Relaxed),
-        _ => {
+    match cancels.running.get(&key) {
+        Some(flag) => flag.store(true, Ordering::Relaxed),
+        None => {
             if cancels.early.len() < EARLY_CANCELS {
                 cancels.early.insert(key);
             }
@@ -454,9 +548,123 @@ fn modern_version(params: &Value) -> Option<&str> {
 }
 
 struct Server {
-    toolbox: Toolbox,
     output: Output,
     cancels: Arc<Mutex<Cancels>>,
+}
+
+/// Whether `method` is answered without the backend, and so without
+/// waiting behind a tool call: the handshake, discovery, the catalogue
+/// and `ping`.
+fn stateless(method: &str) -> bool {
+    matches!(
+        method,
+        "ping" | "initialize" | "server/discover" | "tools/list"
+    )
+}
+
+/// The reply to a [`stateless`] method, modern-era checks and caching
+/// hints included; also the refusal a modern request of any method gets
+/// for a version or metadata this server does not accept, which is
+/// `Some` here and checked before a tool runs.
+fn answer_stateless(id: &Value, method: &str, params: &Value) -> Value {
+    if let Some(refusal) = modern_refusal(id, params) {
+        return refusal;
+    }
+    let reply = match method {
+        "ping" => success(id, json!({}), params),
+        "initialize" => {
+            let asked = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            // The version asked for when it is one of the handshake
+            // era's this server speaks; the newest of them otherwise,
+            // which the client may then decline.
+            let version = LEGACY
+                .iter()
+                .find(|known| **known == asked)
+                .copied()
+                .unwrap_or(LEGACY[0]);
+            success(
+                id,
+                json!({
+                    "protocolVersion": version,
+                    "capabilities": capabilities(),
+                    "serverInfo": server_info(),
+                    "instructions": INSTRUCTIONS,
+                }),
+                params,
+            )
+        }
+        "server/discover" => {
+            let mut result = json!({
+                "supportedVersions": supported(),
+                "capabilities": capabilities(),
+                "instructions": INSTRUCTIONS,
+            });
+            let mut meta = Map::new();
+            meta.insert(META_SERVER.to_owned(), server_info());
+            result["_meta"] = Value::Object(meta);
+            let mut reply = success(id, result, params);
+            reply["result"]["resultType"] = json!("complete");
+            reply
+        }
+        "tools/list" => match toolbox() {
+            // A panic making or listing the catalogue is this request's
+            // internal error, not the reader thread's end.
+            Some(toolbox) => {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| toolbox.list())) {
+                    Ok(tools) => success(id, json!({ "tools": tools }), params),
+                    Err(_) => failure(
+                        id.clone(),
+                        code::INTERNAL,
+                        "the tool catalogue failed inside the server",
+                        None,
+                    ),
+                }
+            }
+            None => failure(
+                id.clone(),
+                code::INTERNAL,
+                "the tool catalogue failed inside the server",
+                None,
+            ),
+        },
+        _ => failure(
+            id.clone(),
+            code::METHOD_NOT_FOUND,
+            &format!("Method not found: {method}"),
+            None,
+        ),
+    };
+    with_cache_hints(method, reply)
+}
+
+/// Why a modern request is refused before anything else - its version,
+/// then the metadata every modern request must carry - or `None`.
+fn modern_refusal(id: &Value, params: &Value) -> Option<Value> {
+    let version = modern_version(params)?;
+    if !supported().contains(&version) {
+        return Some(failure(
+            id.clone(),
+            code::UNSUPPORTED_VERSION,
+            "Unsupported protocol version",
+            Some(json!({ "supported": supported(), "requested": version })),
+        ));
+    }
+    if version == MODERN
+        && params
+            .pointer(&format!("/_meta/{}", META_CAPABILITIES.replace('/', "~1")))
+            .is_none()
+    {
+        return Some(failure(
+            id.clone(),
+            code::INVALID_PARAMS,
+            &format!("a {MODERN} request carries {META_CAPABILITIES} in _meta"),
+            None,
+        ));
+    }
+    None
 }
 
 impl Server {
@@ -468,11 +676,16 @@ impl Server {
             if cancels.early.remove(&key) {
                 return;
             }
-            cancels.running = Some((key, Arc::clone(&flag)));
+            cancels.running.insert(key.clone(), Arc::clone(&flag));
         }
-        let reply = with_cache_hints(&method, self.answer(&id, &method, &params, backend, &flag));
-        if let Ok(mut cancels) = self.cancels.lock() {
-            cancels.running = None;
+        let reply = self.answer(&id, &method, &params, backend, &flag);
+        if let Ok(mut cancels) = self.cancels.lock()
+            && cancels
+                .running
+                .get(&key)
+                .is_some_and(|held| Arc::ptr_eq(held, &flag))
+        {
+            cancels.running.remove(&key);
         }
         if !flag.load(Ordering::Relaxed) {
             self.output.send(&reply);
@@ -487,69 +700,13 @@ impl Server {
         backend: &mut dyn Backend,
         cancelled: &AtomicBool,
     ) -> Value {
-        // A modern request is checked before anything else: its version,
-        // then the metadata every modern request must carry.
-        if let Some(version) = modern_version(params) {
-            if !supported().contains(&version) {
-                return failure(
-                    id.clone(),
-                    code::UNSUPPORTED_VERSION,
-                    "Unsupported protocol version",
-                    Some(json!({ "supported": supported(), "requested": version })),
-                );
-            }
-            if version == MODERN
-                && params
-                    .pointer(&format!("/_meta/{}", META_CAPABILITIES.replace('/', "~1")))
-                    .is_none()
-            {
-                return failure(
-                    id.clone(),
-                    code::INVALID_PARAMS,
-                    &format!("a {MODERN} request carries {META_CAPABILITIES} in _meta"),
-                    None,
-                );
-            }
+        if stateless(method) {
+            return answer_stateless(id, method, params);
+        }
+        if let Some(refusal) = modern_refusal(id, params) {
+            return refusal;
         }
         match method {
-            "initialize" => {
-                let asked = params
-                    .get("protocolVersion")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                // The version asked for when it is one of the handshake
-                // era's this server speaks; the newest of them otherwise,
-                // which the client may then decline.
-                let version = LEGACY
-                    .iter()
-                    .find(|known| **known == asked)
-                    .copied()
-                    .unwrap_or(LEGACY[0]);
-                success(
-                    id,
-                    json!({
-                        "protocolVersion": version,
-                        "capabilities": capabilities(),
-                        "serverInfo": server_info(),
-                        "instructions": INSTRUCTIONS,
-                    }),
-                    params,
-                )
-            }
-            "server/discover" => {
-                let mut result = json!({
-                    "supportedVersions": supported(),
-                    "capabilities": capabilities(),
-                    "instructions": INSTRUCTIONS,
-                });
-                let mut meta = Map::new();
-                meta.insert(META_SERVER.to_owned(), server_info());
-                result["_meta"] = Value::Object(meta);
-                let mut reply = success(id, result, params);
-                reply["result"]["resultType"] = json!("complete");
-                reply
-            }
-            "tools/list" => success(id, json!({ "tools": self.toolbox.list() }), params),
             "tools/call" => self.call(id, params, backend, cancelled),
             _ => failure(
                 id.clone(),
@@ -603,6 +760,20 @@ impl Server {
                 }));
             }
         };
+        // Cancelled while it waited its turn: the tool does not start,
+        // so no edit is applied for a call the client already gave up
+        // on. The reply is suppressed by `handle` either way.
+        if cancelled.load(Ordering::Relaxed) {
+            return failure(id.clone(), code::INTERNAL, "cancelled", None);
+        }
+        let Some(toolbox) = toolbox() else {
+            return failure(
+                id.clone(),
+                code::INTERNAL,
+                "the tool catalogue failed inside the server",
+                None,
+            );
+        };
         let wants_progress = params.pointer("/_meta/progressToken").is_some();
         let context = Context {
             backend,
@@ -611,7 +782,7 @@ impl Server {
         };
         // A panic in a tool is that call's failure, not the server's end.
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.toolbox.call(name, arguments, context)
+            toolbox.call(name, arguments, context)
         }));
         match outcome {
             Ok(Some(outcome)) => {
@@ -895,6 +1066,136 @@ mod tests {
         let reply: Value = serde_json::from_str(&reply).expect("JSON");
         assert_eq!(reply["id"], 7);
         assert!(reply["result"].is_object(), "{reply}");
+    }
+
+    #[test]
+    fn one_shot_takes_a_pretty_printed_object_whole() {
+        // A Streamable HTTP POST body is one JSON object, however the
+        // client chose to indent it; it is not newline-delimited.
+        let pretty = serde_json::to_string_pretty(&json!({
+            "jsonrpc": "2.0", "id": 3, "method": "ping", "params": {},
+        }))
+        .expect("JSON");
+        assert!(pretty.contains('\n'));
+        let reply = handle_one(&pretty, Box::new(Empty)).expect("a reply");
+        let reply: Value = serde_json::from_str(&reply).expect("JSON");
+        assert_eq!(reply["id"], 3);
+        assert!(reply["result"].is_object(), "{reply}");
+        // And a body that is not JSON at all is one parse error, not one
+        // per line.
+        let reply = handle_one("{\n  nope\n}", Box::new(Empty)).expect("a reply");
+        let reply: Value = serde_json::from_str(&reply).expect("JSON");
+        assert_eq!(reply["error"]["code"], -32700, "{reply}");
+    }
+
+    /// A backend that blocks in its first call until released.
+    struct Blocking {
+        release: mpsc::Receiver<()>,
+        entered: mpsc::Sender<()>,
+    }
+
+    impl Backend for Blocking {
+        fn call(&mut self, _: Request) -> Result<Value, ApiError> {
+            let _ = self.entered.send(());
+            let _ = self
+                .release
+                .recv_timeout(std::time::Duration::from_secs(30));
+            Ok(json!({}))
+        }
+
+        fn describe(&self) -> Value {
+            json!({ "mode": "test" })
+        }
+    }
+
+    #[test]
+    fn ping_and_tools_list_do_not_wait_behind_a_long_call() {
+        let (release, released) = mpsc::channel::<()>();
+        let (entered, inside) = mpsc::channel::<()>();
+        let written = Written::default();
+        let out = written.clone();
+        let mut input = line(
+            1,
+            "tools/call",
+            json!({ "name": "concat_version", "arguments": {} }),
+        );
+        input.extend(line(2, "ping", json!({})));
+        input.extend(line(3, "tools/list", json!({})));
+        let serving = std::thread::spawn(move || {
+            serve(
+                std::io::Cursor::new(input),
+                out,
+                Box::new(Blocking {
+                    release: released,
+                    entered,
+                }),
+            )
+        });
+        inside
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the long call began");
+        // Both answers arrive while the call is still blocked.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let ids = loop {
+            let bytes = written.0.lock().expect("unpoisoned").clone();
+            let ids: Vec<Value> = String::from_utf8(bytes)
+                .expect("text")
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .map(|message| message["id"].clone())
+                .collect();
+            if ids.contains(&json!(2)) && ids.contains(&json!(3)) {
+                break ids;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "ping/tools/list waited behind the long call: {ids:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert!(!ids.contains(&json!(1)), "the long call answered early");
+        let _ = release.send(());
+        serving.join().expect("the server ends");
+    }
+
+    #[test]
+    fn a_cancellation_on_the_same_session_stops_a_running_one_shot() {
+        // Streamable HTTP: the call and its cancellation are separate
+        // POSTs, so the state between them is the session's, not one
+        // message's.
+        struct Running;
+        impl Backend for Running {
+            fn call(&mut self, _: Request) -> Result<Value, ApiError> {
+                Ok(json!({
+                    "job": "j1", "state": "running", "stage": "rendering",
+                    "frame": 1, "total": 100, "fraction": 0.01,
+                }))
+            }
+            fn describe(&self) -> Value {
+                json!({ "mode": "test" })
+            }
+        }
+        let session = Session::default();
+        let waiting = session.clone();
+        let (done, finished) = mpsc::channel();
+        std::thread::spawn(move || {
+            let reply = waiting.handle_one(&export_wait_call(), Box::new(Running));
+            let _ = done.send(reply);
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let cancel = json!({
+            "jsonrpc": "2.0", "method": "notifications/cancelled",
+            "params": { "requestId": 7 },
+        });
+        assert_eq!(
+            session.handle_one(&cancel.to_string(), Box::new(Empty)),
+            None
+        );
+        // A cancelled call sends nothing more: no reply at all.
+        let reply = finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the cancelled call ends");
+        assert_eq!(reply, None);
     }
 
     #[test]
