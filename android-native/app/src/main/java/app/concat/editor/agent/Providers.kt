@@ -30,9 +30,12 @@ class ProviderStore(context: Context) {
     fun model(provider: AiProvider): String =
         prefs.getString("model.${provider.id}", null) ?: provider.defaultModel
 
-    fun setModel(provider: AiProvider, model: String) {
-        prefs.edit().putString("model.${provider.id}", model.trim()).apply()
-    }
+    /** The model the user actually chose, or null: never a default in disguise. */
+    fun savedModel(provider: AiProvider): String? =
+        prefs.getString("model.${provider.id}", null)?.takeIf { it.isNotBlank() }
+
+    fun setModel(provider: AiProvider, model: String): Boolean =
+        prefs.edit().putString("model.${provider.id}", model.trim()).commit()
 
     /** A key the agent can actually use: stored and decryptable. */
     fun hasKey(provider: AiProvider): Boolean = !key(provider).isNullOrBlank()
@@ -43,12 +46,12 @@ class ProviderStore(context: Context) {
         return runCatching { decrypt(stored) }.getOrNull()
     }
 
-    fun setKey(provider: AiProvider, key: String) {
-        prefs.edit().putString("key.${provider.id}", encrypt(key.trim())).apply()
-    }
+    /** Stores at once (commit, checked): a validated key must survive a kill. */
+    fun setKey(provider: AiProvider, key: String): Boolean =
+        prefs.edit().putString("key.${provider.id}", encrypt(key.trim())).commit()
 
     fun removeKey(provider: AiProvider) {
-        prefs.edit().remove("key.${provider.id}").apply()
+        prefs.edit().remove("key.${provider.id}").commit()
     }
 
     // The Pixabay key for the Assets panel: same encrypted store, its

@@ -141,6 +141,16 @@ class ProviderModelsTest {
     }
 
     @Test
+    fun `duplicate model ids never reach the dropdown`() {
+        val dup = models + models.first()
+        assertEquals(
+            ProviderModels.ordered(models, listOf("gpt-5")).map { it.id },
+            ProviderModels.ordered(dup, listOf("gpt-5")).map { it.id },
+        )
+        assertEquals(models.size, ProviderModels.filter(dup, "").size)
+    }
+
+    @Test
     fun `provider errors keep the provider's own words`() {
         assertEquals(
             "OpenAI 401: Incorrect API key provided",

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -112,7 +113,7 @@ fun SettingsScreen(onBack: () -> Unit, model: SettingsViewModel = viewModel()) {
     val goBack = { if (page == SettingsPage.Home) onBack() else page = SettingsPage.Home }
     BackHandler(onBack = goBack)
 
-    Column(Modifier.fillMaxSize().background(Palette.background).safeDrawingPadding()) {
+    Column(Modifier.fillMaxSize().background(Palette.background).safeDrawingPadding().imePadding()) {
         Row(
             Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,

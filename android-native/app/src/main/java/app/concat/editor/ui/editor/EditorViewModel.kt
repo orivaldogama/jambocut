@@ -35,6 +35,7 @@ import app.concat.editor.ui.errorCause
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -986,28 +987,24 @@ class EditorViewModel(application: Application, val path: String) : AndroidViewM
         if (_ui.value.closing) return
         _ui.update { it.copy(closing = true) }
         viewModelScope.launch {
-            // Edits queued while waiting count too.
-            while (pendingEdits.isNotEmpty()) {
-                pendingEdits.toList().forEach { it.join() }
-            }
-            edits.withLock { }
+            // Back always leaves: wait for edits and close gracefully,
+            // capped at 15s; a second Back returns at once above.
             val shown = preview
-            try {
+            withTimeoutOrNull(15_000) {
+                while (pendingEdits.isNotEmpty()) {
+                    pendingEdits.toList().forEach { it.join() }
+                }
+                edits.withLock { }
                 withContext(NonCancellable + Dispatchers.IO) {
-                    shown?.pause()
-                    writeCard()
-                    api.close(path, save = true)
+                    try {
+                        shown?.pause()
+                        writeCard()
+                        api.close(path, save = true)
+                    } catch (error: Exception) {
+                        Log.w(TAG, "close failed", error)
+                    }
                 }
-            } catch (error: Exception) {
-                Log.w(TAG, "close failed", error)
-                _ui.update {
-                    it.copy(
-                        closing = false,
-                        message = errorCause(error, t(R.string.phoneEditor_closeFailed)),
-                    )
-                }
-                return@launch
-            }
+            } ?: Log.w(TAG, "close timed out; leaving anyway")
             closed = true
             preview = null
             withContext(NonCancellable + Dispatchers.IO) { shown?.release() }

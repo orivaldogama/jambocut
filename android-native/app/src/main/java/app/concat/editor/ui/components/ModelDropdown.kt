@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -30,6 +30,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +66,11 @@ fun ModelDropdown(
     modifier: Modifier = Modifier,
 ) {
     var open by remember { mutableStateOf(false) }
+    // Fixed menu width measured from the anchor: DropdownMenu measures
+    // intrinsically, and a LazyColumn with widthIn inside it throws
+    // IllegalStateException when the menu opens with models loaded.
+    var anchorWidth by remember { mutableStateOf(320.dp) }
+    val density = LocalDensity.current
     var search by remember { mutableStateOf("") }
     val shown = ProviderModels.filter(models, search)
     val listState = rememberLazyListState()
@@ -74,7 +81,7 @@ fun ModelDropdown(
             if (index > 0) listState.scrollToItem(index)
         }
     }
-    Box(modifier) {
+    Box(modifier.onSizeChanged { anchorWidth = with(density) { it.width.toDp() } }) {
         Row(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp))
                 .background(Palette.surface)
@@ -88,7 +95,7 @@ fun ModelDropdown(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                currentModel,
+                currentModel.ifBlank { stringResource(R.string.phoneAi_model) },
                 color = Palette.text, fontSize = 14.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -101,7 +108,7 @@ fun ModelDropdown(
         DropdownMenu(
             expanded = open,
             onDismissRequest = { open = false },
-            modifier = Modifier.widthIn(min = 280.dp, max = 420.dp)
+            modifier = Modifier.width(anchorWidth.coerceIn(280.dp, 420.dp))
                 .background(ConcatColors.launchRaised),
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -136,8 +143,7 @@ fun ModelDropdown(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.widthIn(min = 280.dp, max = 420.dp)
-                        .heightIn(max = 360.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
                 ) {
                     items(shown, key = { it.id }) { model ->
                         Row(

@@ -125,11 +125,24 @@ class KeyFlowTest {
             KeyFlowState.Validating(),
             KeyFlowEvent.ValidationSucceeded(emptyList()),
         )
-        assertEquals(KeyFlowState.Valid(emptyList()), valid)
+        assertEquals(KeyFlowState.Valid(emptyList(), keySaved = true), valid)
         assertEquals(
             KeyFlowState.Saved("vendor/custom"),
             KeyFlow.reduce(valid, KeyFlowEvent.ChooseManualModel("vendor/custom")),
         )
+    }
+
+    @Test
+    fun `a saved key without a chosen model shows saved, not a default`() {
+        assertEquals(
+            KeyFlowState.KeySaved,
+            KeyFlow.initial(hasKey = true, model = null),
+        )
+        val valid = KeyFlow.reduce(
+            KeyFlowState.Validating(),
+            KeyFlowEvent.ValidationSucceeded(models),
+        )
+        assertEquals(KeyFlowState.Valid(models, keySaved = true), valid)
     }
 
     @Test

@@ -42,8 +42,9 @@ object ProviderModels {
     /** Search as the picker offers it: every word, id or label, any case. */
     fun filter(models: List<ProviderModel>, query: String): List<ProviderModel> {
         val words = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (words.isEmpty()) return models
-        return models.filter { model ->
+        val unique = models.distinctBy { it.id }
+        if (words.isEmpty()) return unique
+        return unique.filter { model ->
             val haystack = "${model.id} ${model.label}".lowercase()
             words.all { it in haystack }
         }
@@ -51,9 +52,10 @@ object ProviderModels {
 
     /** The known-good suggestions first (in their order), then A-Z. */
     fun ordered(models: List<ProviderModel>, suggested: List<String>): List<ProviderModel> {
-        val byId = models.associateBy { it.id }
-        val first = suggested.mapNotNull { byId[it] }
-        val rest = models.filter { it.id !in suggested }.sortedBy { it.id.lowercase() }
+        val unique = models.distinctBy { it.id }
+        val byId = unique.associateBy { it.id }
+        val first = suggested.distinct().mapNotNull { byId[it] }
+        val rest = unique.filter { it.id !in suggested }.sortedBy { it.id.lowercase() }
         return first + rest
     }
 

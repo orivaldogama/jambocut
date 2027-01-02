@@ -13,10 +13,12 @@ package app.concat.editor.agent
  */
 sealed interface KeyFlowState {
     data object NoKey : KeyFlowState
-
     /** Validating; [resume] is where cancelling returns to. */
     data class Validating(val resume: KeyFlowState = NoKey) : KeyFlowState
-    data class Valid(val models: List<ProviderModel>) : KeyFlowState
+    data class Valid(val models: List<ProviderModel>, val keySaved: Boolean = false) : KeyFlowState
+
+    /** Key validated and stored, no model chosen yet: shown, never silent. */
+    data object KeySaved : KeyFlowState
     data class Invalid(val message: String) : KeyFlowState
     data class Saved(val model: String) : KeyFlowState
 }
@@ -34,8 +36,11 @@ sealed interface KeyFlowEvent {
 }
 
 object KeyFlow {
-    fun initial(hasKey: Boolean, model: String): KeyFlowState =
-        if (hasKey) KeyFlowState.Saved(model) else KeyFlowState.NoKey
+    fun initial(hasKey: Boolean, model: String?): KeyFlowState = when {
+        !hasKey -> KeyFlowState.NoKey
+        model.isNullOrBlank() -> KeyFlowState.KeySaved
+        else -> KeyFlowState.Saved(model)
+    }
 
     fun reduce(state: KeyFlowState, event: KeyFlowEvent): KeyFlowState = when (event) {
         is KeyFlowEvent.SubmitKey ->
@@ -48,9 +53,17 @@ object KeyFlow {
                 }
             }
         KeyFlowEvent.FetchModels ->
-            if (state is KeyFlowState.Saved) KeyFlowState.Validating(resume = state) else state
+            if (state is KeyFlowState.Saved || state == KeyFlowState.KeySaved) {
+                KeyFlowState.Validating(resume = state)
+            } else {
+                state
+            }
         is KeyFlowEvent.ValidationSucceeded ->
-            if (state is KeyFlowState.Validating) KeyFlowState.Valid(event.models) else state
+            if (state is KeyFlowState.Validating) {
+                KeyFlowState.Valid(event.models.distinctBy { it.id }, keySaved = true)
+            } else {
+                state
+            }
         is KeyFlowEvent.ValidationFailed ->
             if (state is KeyFlowState.Validating) KeyFlowState.Invalid(event.message) else state
         KeyFlowEvent.CancelValidation ->
@@ -66,7 +79,11 @@ object KeyFlow {
             if (state is KeyFlowState.Valid && id.isNotEmpty()) KeyFlowState.Saved(id) else state
         }
         KeyFlowEvent.ReplaceKey ->
-            if (state is KeyFlowState.Saved) KeyFlowState.NoKey else state
+            if (state is KeyFlowState.Saved || state == KeyFlowState.KeySaved) {
+                KeyFlowState.NoKey
+            } else {
+                state
+            }
         KeyFlowEvent.RemoveKey -> KeyFlowState.NoKey
     }
 }

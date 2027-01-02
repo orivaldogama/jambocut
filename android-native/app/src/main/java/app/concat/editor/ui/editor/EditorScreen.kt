@@ -843,18 +843,12 @@ private fun Toolbar(tools: List<Tool>, key: String, onAll: () -> Unit) {
                     }
                 }
             }
-            Column(
-                Modifier.width(64.dp).fillMaxHeight()
-                    .background(ConcatColors.accentSoft)
-                    .border(1.dp, ConcatColors.accent, RoundedCornerShape(4.dp))
-                    .clickable(onClickLabel = stringResource(R.string.phoneEditor_allTools), onClick = onAll)
-                    .padding(vertical = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                ConcatIcon(ConcatIcons.Rows, tint = ConcatColors.accent, size = 20.dp)
-                Text(stringResource(R.string.phoneEditor_allTools), style = ConcatType.label, color = ConcatColors.accent)
-            }
+            ToolButton(
+                ConcatIcons.Rows,
+                stringResource(R.string.phoneEditor_allTools),
+                onAll,
+                active = true,
+            )
         }
     }
 }

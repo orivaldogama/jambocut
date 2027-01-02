@@ -118,7 +118,8 @@ private fun KeysList(refresh: Int, onOpen: (KeysPage) -> Unit) {
             KeyRow(
                 title = provider.label,
                 subtitle = if (hasKey) {
-                    stringResource(R.string.phoneAi_keyConfigured) + " · " + store.model(provider)
+                    stringResource(R.string.phoneAi_keyConfigured) +
+                        (store.savedModel(provider)?.let { " · " + it } ?: "")
                 } else {
                     stringResource(R.string.phoneAi_noKeyYet)
                 },
@@ -212,7 +213,7 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     val client = remember { ChatClient() }
     var state by remember(provider) {
-        mutableStateOf(KeyFlow.initial(store.hasKey(provider), store.model(provider)))
+        mutableStateOf(KeyFlow.initial(store.hasKey(provider), store.savedModel(provider)))
     }
     var keyText by remember(provider) { mutableStateOf("") }
     var showKey by remember(provider) { mutableStateOf(false) }
@@ -246,9 +247,14 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
         job = scope.launch {
             try {
                 val models = withContext(Dispatchers.IO) { client.listModels(provider, key) }
-                if (gen == validationGen) {
-                    dispatch(KeyFlowEvent.ValidationSucceeded(models))
+                if (gen != validationGen) return@launch
+                // Validated: persist now, checked, before any model choice.
+                if (!store.setKey(provider, key)) {
+                    dispatch(KeyFlowEvent.ValidationFailed("key store write failed"))
+                    return@launch
                 }
+                justSaved = true
+                dispatch(KeyFlowEvent.ValidationSucceeded(models))
             } catch (error: CancellationException) {
                 // Cancelling is not an error: the cancel action already
                 // returned the flow to where it came from.
@@ -257,11 +263,19 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
                 if (gen != validationGen) return@launch
                 if (error.message == ChatClient.CANCELLED) {
                     dispatch(KeyFlowEvent.CancelValidation)
+                } else if (store.hasKey(provider)) {
+                    // A failed fetch never demotes a saved key.
+                    state = KeyFlow.initial(true, store.savedModel(provider))
+                    testStatus = error.message
                 } else {
                     dispatch(KeyFlowEvent.ValidationFailed(error.message ?: "provider"))
                 }
             } catch (error: Exception) {
-                if (gen == validationGen) {
+                if (gen != validationGen) return@launch
+                if (store.hasKey(provider)) {
+                    state = KeyFlow.initial(true, store.savedModel(provider))
+                    testStatus = error.message
+                } else {
                     dispatch(KeyFlowEvent.ValidationFailed(error.message ?: "network"))
                 }
             }
@@ -288,8 +302,10 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
             else KeyFlowEvent.ChooseModel(modelId),
         )
         val saved = state as? KeyFlowState.Saved ?: return
-        pendingKey?.takeIf { it != store.key(provider) }?.let { store.setKey(provider, it) }
-        store.setModel(provider, saved.model)
+        if (!store.setModel(provider, saved.model)) {
+            testStatus = "model store write failed"
+            return
+        }
         store.provider = provider
         pendingKey = null
         keyText = ""
@@ -375,6 +391,7 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
                     stringResource(R.string.phoneAi_validateNote),
                     color = Palette.muted, fontSize = 12.sp,
                 )
+                SuggestedModels(provider, emptySet(), onChoose = null)
             }
             is KeyFlowState.Validating -> {
                 Row(
@@ -391,6 +408,7 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
                     )
                     OutlinedButton(shape = RoundedCornerShape(4.dp), onClick = {
                         cancelValidation()
+                        state = KeyFlow.initial(store.hasKey(provider), store.savedModel(provider))
                     }) { Text(stringResource(R.string.common_cancel)) }
                 }
             }
@@ -410,10 +428,18 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
                     stringResource(R.string.phoneAi_model),
                     color = Palette.muted, fontSize = 12.sp,
                 )
+                if (current.keySaved) {
+                    Text(
+                        stringResource(R.string.phoneAi_keySaved),
+                        color = Palette.accent, fontSize = 13.sp,
+                    )
+                }
+                SuggestedModels(provider, current.models.map { it.id }.toSet()) {
+                    choose(it, manual = false)
+                }
                 ModelDropdown(
-                    currentModel = current.models.firstOrNull {
-                        it.id == store.model(provider)
-                    }?.id ?: current.models.firstOrNull()?.id ?: store.model(provider),
+                    currentModel = store.savedModel(provider)
+                        ?.takeIf { id -> current.models.any { it.id == id } } ?: "",
                     models = current.models,
                     onChoose = { choose(it, manual = false) },
                 )
@@ -422,21 +448,44 @@ private fun ProviderKeyPage(provider: AiProvider, onDone: () -> Unit) {
                     stringResource(R.string.phoneAi_manualModel),
                     color = Palette.muted, fontSize = 12.sp,
                 )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OutlinedTextField(
-                        value = manualModel,
-                        onValueChange = { manualModel = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        placeholder = { Text(provider.defaultModel) },
-                    )
-                    OutlinedButton(
-                        enabled = manualModel.isNotBlank(),
-                        onClick = { choose(manualModel, manual = true) },
-                    ) { Text(stringResource(R.string.phoneAi_useThisModel)) }
+                OutlinedTextField(
+                    value = manualModel,
+                    onValueChange = { manualModel = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    placeholder = { Text(stringResource(R.string.phoneAi_model)) },
+                )
+                OutlinedButton(
+                    enabled = manualModel.isNotBlank(),
+                    onClick = { choose(manualModel, manual = true) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(stringResource(R.string.phoneAi_useThisModel)) }
+            }
+            KeyFlowState.KeySaved -> {
+                Text(
+                    stringResource(R.string.phoneAi_keySaved),
+                    color = Palette.accent, fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                testStatus?.let { Text(it, color = Palette.muted, fontSize = 12.sp) }
+                Button(
+                    shape = RoundedCornerShape(4.dp),
+                    onClick = {
+                        dispatch(KeyFlowEvent.FetchModels)
+                        if (state == KeyFlowState.Validating) {
+                            store.key(provider)?.let { fetchModels(it) }
+                                ?: dispatch(KeyFlowEvent.ValidationFailed(removedText))
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(stringResource(R.string.phoneAi_changeModel)) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { dispatch(KeyFlowEvent.ReplaceKey) }) {
+                        Text(stringResource(R.string.phoneAi_replaceKey))
+                    }
+                    TextButton(onClick = { confirmingRemove = true }) {
+                        Text(stringResource(R.string.phoneAi_removeKey))
+                    }
                 }
             }
             is KeyFlowState.Saved -> {
@@ -758,5 +807,38 @@ private fun ErrorCard(message: String) {
             tint = Palette.accent, modifier = Modifier.size(20.dp),
         )
         Text(message, color = Palette.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+    }
+}
+
+/** Suggested models, visible before choosing; tappable once validated. */
+@Composable
+private fun SuggestedModels(
+    provider: AiProvider,
+    available: Set<String>,
+    onChoose: ((String) -> Unit)?,
+) {
+    Text(
+        stringResource(R.string.phoneAi_model),
+        color = Palette.muted, fontSize = 12.sp,
+    )
+    for (id in provider.models) {
+        val enabled = onChoose != null && id in available
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable(enabled = enabled) { onChoose?.invoke(id) }
+                .padding(vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                id,
+                color = if (enabled || onChoose == null) Palette.text else Palette.muted,
+                fontSize = 13.sp, modifier = Modifier.weight(1f),
+            )
+            if (enabled) Text(">", color = Palette.muted, fontSize = 13.sp)
+        }
+        Box(
+            Modifier.fillMaxWidth().height(1.dp)
+                .background(app.concat.editor.ui.theme.ConcatColors.line),
+        )
     }
 }

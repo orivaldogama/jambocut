@@ -121,6 +121,8 @@ android {
     sourceSets {
         getByName("main") {
             if (hasEngineBindings) java.srcDir("src/native/java")
+            // CI smoke drive only (-Psmoke=true): never in installed builds.
+            if (findProperty("smoke") == "true") java.srcDir("src/ciSmoke/java")
         }
     }
 
